@@ -167,17 +167,43 @@ describe('input limits', () => {
 });
 
 describe('quick Naira presets', () => {
-  test('all six presets populate the calculator and calculate correctly', () => {
+  test('all eight presets populate the calculator and calculate correctly', () => {
     const presets = [...boot().document.querySelectorAll('[data-naira]')];
-    assert.deepEqual(presets.map(b => b.dataset.naira), ['500', '1000', '2000', '5000', '10000', '20000']);
+    assert.deepEqual(presets.map(b => b.dataset.naira), ['500', '1000', '2000', '5000', '10000', '20000', '50000', '100000']);
+    assert.deepEqual(presets.map(b => b.textContent), ['₦500', '₦1,000', '₦2,000', '₦5,000', '₦10,000', '₦20,000', '₦50,000', '₦100,000']);
 
     const app = boot();
-    for (const amount of [500, 1000, 2000, 5000, 10000, 20000]) {
+    for (const amount of [500, 1000, 2000, 5000, 10000, 20000, 50000, 100000]) {
       app.document.querySelector(`[data-naira="${amount}"]`).click();
       assert.equal(app.$('nairaInput').value, String(amount));
       assert.equal(app.$('espeeInput').value, espee(amount));
       assert.equal(app.$('conversionResult').textContent, `${espee(amount)} Espees`);
     }
+  });
+
+  test('the selected quick amount is highlighted and stays in sync with typed values', () => {
+    const app = boot();
+    const pressed = () => [...app.document.querySelectorAll('[data-naira]')].filter(b => b.getAttribute('aria-pressed') === 'true').map(b => b.dataset.naira);
+    assert.deepEqual(pressed(), [], 'no preset highlighted for the initial amount');
+
+    app.document.querySelector('[data-naira="100000"]').click();
+    assert.deepEqual(pressed(), ['100000']);
+
+    app.document.querySelector('[data-naira="50000"]').click();
+    assert.deepEqual(pressed(), ['50000'], 'highlight moves to the newly chosen preset');
+
+    app.type('nairaInput', '12345');
+    assert.deepEqual(pressed(), [], 'highlight clears when a non-preset amount is typed');
+
+    app.type('nairaInput', '50000');
+    assert.deepEqual(pressed(), ['50000'], 'typing a preset amount highlights it');
+  });
+
+  test('quick amounts use an even 4-column grid on phones and desktop', () => {
+    assert.match(html, /\.presets\{display:grid;grid-template-columns:repeat\(4,minmax\(0,1fr\)\);gap:8px/);
+    assert.match(html, /\.preset\[aria-pressed="true"\]\{border-color:var\(--blue\);background:var\(--soft\);color:var\(--blue\)/);
+    assert.match(html, /@media\(max-width:360px\)\{\.presets\{gap:6px\}\.preset\{font-size:11px/);
+    assert.match(html, /<div class="presets" role="group" aria-label="Quick Naira amounts">/);
   });
 });
 
