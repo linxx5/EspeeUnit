@@ -1,0 +1,584 @@
+// Acceptance checks for PRD v1.0 section 11.
+// Runs the real index.html script in jsdom (no changes to the app for testing).
+//   npm test
+import { test, describe } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+import { JSDOM, VirtualConsole } from 'jsdom';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const html = readFileSync(path.join(root, 'index.html'), 'utf8');
+const SAVE_SETTLE = 1000; // must exceed the app's 800 ms history debounce
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+const LOCALE = 'en-NG';
+const fmt = (n, d = 2) => Number(n).toLocaleString(LOCALE, { minimumFractionDigits: d, maximumFractionDigits: d });
+const money = n => '₦' + fmt(n, 2);
+const espeeFmt = n => fmt(n, 6);
+const espee = (naira, rate = 2050) => espeeFmt(naira / rate);
+
+function boot(options = {}) {
+  const { dark = false, storage = {}, clipboard = true, confirmResult = true } = options;
+  const state = { alerts: [], opened: [], copied: [], downloads: [], canvasText: [], confirmMessages: [], jsErrors: [] };
+  const virtualConsole = new VirtualConsole();
+  virtualConsole.on('jsdomError', err => {
+    if (!/Could not parse CSS/i.test(err.message)) state.jsErrors.push(err);
+  });
+
+  const dom = new JSDOM(html, {
+    url: 'https://espeeunit.test/',
+    runScripts: 'dangerously',
+    pretendToBeVisual: true,
+    virtualConsole,
+    beforeParse(window) {
+      let prefersDark = dark;
+      const mqListeners = [];
+      window.matchMedia = q => ({
+        media: q,
+        get matches() { return q.includes('dark') ? prefersDark : false; },
+        addEventListener(ev, fn) { if (ev === 'change') mqListeners.push(fn); },
+        removeEventListener() {},
+      });
+      window.__setPrefersDark = v => { prefersDark = v; mqListeners.forEach(fn => fn({ matches: v })); };
+
+      for (const [k, v] of Object.entries(storage)) window.localStorage.setItem(k, v);
+
+      const dlgProto = (window.HTMLDialogElement || window.HTMLElement).prototype;
+      dlgProto.showModal = function () { this.setAttribute('open', ''); };
+      dlgProto.close = function () { this.removeAttribute('open'); };
+
+      Object.defineProperty(window.navigator, 'clipboard', {
+        configurable: true,
+        value: clipboard ? { writeText: async t => { state.copied.push(t); } } : undefined,
+      });
+      window.open = url => { state.opened.push(url); return null; };
+      window.alert = m => { state.alerts.push(String(m)); };
+      window.confirm = m => { state.confirmMessages.push(String(m)); return confirmResult; };
+
+      window.HTMLCanvasElement.prototype.getContext = function () {
+        return { fillRect() {}, fillText(t) { state.canvasText.push(String(t)); } };
+      };
+      window.HTMLCanvasElement.prototype.toDataURL = () => 'data:image/png;base64,STUB';
+      window.HTMLAnchorElement.prototype.click = function () {
+        state.downloads.push({ download: this.download, href: this.href });
+      };
+    },
+  });
+
+  const { window } = dom;
+  const document = window.document;
+  const $ = id => document.getElementById(id);
+  return {
+    window, document, state, $,
+    type(id, value) {
+      const el = $(id);
+      el.value = value;
+      el.dispatchEvent(new window.Event('input', { bubbles: true }));
+    },
+    click(id) { $(id).click(); },
+    storage: key => window.localStorage.getItem(key),
+    historyItems: () => [...document.querySelectorAll('#historyList .historyitem')],
+    storedHistory: () => JSON.parse(window.localStorage.getItem('espee_history') || 'null'),
+  };
+}
+
+describe('default rate and formatting', () => {
+  test('1 Espees displays ₦2,050.00 at the default reference rate', () => {
+    const app = boot();
+    assert.equal(app.$('rateDisplay').textContent, '₦2,050.00');
+    assert.equal(app.$('rateStatus').textContent, 'Default reference rate');
+    assert.equal(app.$('ratePill').textContent, 'Reference rate');
+    assert.equal(app.$('espeeInput').value, '1');
+    assert.equal(app.$('nairaInput').value, '2,050.00');
+    assert.equal(app.$('conversionResult').textContent, '₦2,050.00');
+    assert.equal(app.$('formulaText').textContent, '1.000000 Espees × ₦2,050.00');
+    assert.deepEqual(app.state.jsErrors, []);
+  });
+
+  test('entering ₦2,050 calculates 1.000000 Espees', () => {
+    const app = boot();
+    app.type('nairaInput', '2050');
+    assert.equal(app.$('espeeInput').value, '1.000000');
+    assert.equal(app.$('conversionResult').textContent, '1.000000 Espees');
+    assert.equal(app.$('formulaText').textContent, '₦2,050.00 ÷ ₦2,050.00 per Espees');
+  });
+
+  test('thousands separators, two-decimal Naira, six-decimal Espees, full precision before rounding', () => {
+    const app = boot();
+    app.type('espeeInput', '1234.5');
+    assert.equal(app.$('nairaInput').value, '2,530,725.00');
+    assert.equal(app.$('conversionResult').textContent, '₦2,530,725.00');
+
+    app.type('nairaInput', '2050.5');
+    assert.equal(app.$('espeeInput').value, '1.000244'); // 2050.5 / 2050 = 1.000243902... rounded for display only
+    assert.equal(app.$('conversionResult').textContent, '1.000244 Espees');
+
+    app.type('espeeInput', '');
+    assert.equal(app.$('nairaInput').value, '');
+    assert.equal(app.$('conversionResult').textContent, '₦0.00');
+  });
+
+  test('swap switches the input direction', () => {
+    const app = boot();
+    app.type('espeeInput', '2');
+    assert.equal(app.$('nairaInput').value, '4,100.00');
+    app.click('swapBtn');
+    app.type('nairaInput', '4100');
+    assert.equal(app.$('espeeInput').value, '2.000000');
+    assert.equal(app.$('conversionResult').textContent, '2.000000 Espees');
+  });
+});
+
+describe('input limits', () => {
+  test('Naira input accepts at most two decimal places', () => {
+    const app = boot();
+    app.type('nairaInput', '1234.567');
+    assert.equal(app.$('nairaInput').value, '1234.56');
+    assert.equal(app.$('espeeInput').value, espee(1234.56));
+
+    app.type('nairaInput', '0.999');
+    assert.equal(app.$('nairaInput').value, '0.99');
+    assert.equal(app.$('espeeInput').value, espee(0.99));
+  });
+
+  test('non-numeric characters are stripped instead of silently becoming zero', () => {
+    const app = boot();
+    app.type('nairaInput', '12abc3');
+    assert.equal(app.$('nairaInput').value, '123');
+    assert.equal(app.$('espeeInput').value, espee(123));
+
+    app.type('nairaInput', '-50');
+    assert.equal(app.$('nairaInput').value, '50');
+    assert.equal(app.$('espeeInput').value, espee(50));
+
+    app.type('nairaInput', '1,234.5');
+    assert.equal(app.$('nairaInput').value, '1234.5');
+    assert.equal(app.$('espeeInput').value, espee(1234.5));
+  });
+
+  test('Espees input accepts at most six decimal places', () => {
+    const app = boot();
+    app.type('espeeInput', '1.1234567');
+    assert.equal(app.$('espeeInput').value, '1.123456');
+    assert.equal(app.$('nairaInput').value, fmt(1.123456 * 2050, 2));
+  });
+});
+
+describe('quick Naira presets', () => {
+  test('all six presets populate the calculator and calculate correctly', () => {
+    const presets = [...boot().document.querySelectorAll('[data-naira]')];
+    assert.deepEqual(presets.map(b => b.dataset.naira), ['500', '1000', '2000', '5000', '10000', '20000']);
+
+    const app = boot();
+    for (const amount of [500, 1000, 2000, 5000, 10000, 20000]) {
+      app.document.querySelector(`[data-naira="${amount}"]`).click();
+      assert.equal(app.$('nairaInput').value, String(amount));
+      assert.equal(app.$('espeeInput').value, espee(amount));
+      assert.equal(app.$('conversionResult').textContent, `${espee(amount)} Espees`);
+    }
+  });
+});
+
+describe('Naira breakdown', () => {
+  test('shows denominations, kobo remainder and the illustrative notice', () => {
+    const app = boot();
+    app.type('nairaInput', '1675.5');
+    const out = app.$('nairaBreakdown').innerHTML;
+    for (const piece of ['₦1,000', '₦500', '₦100', '₦50', '₦20', '₦5', '× 1', 'Kobo', '50 kobo', 'illustrative']) {
+      assert.ok(out.includes(piece), `breakdown should include ${piece}`);
+    }
+  });
+});
+
+describe('settings and exchange rate', () => {
+  test('changing the rate updates conversions and labels it as a custom rate', () => {
+    const app = boot();
+    app.click('settingsBtn');
+    assert.ok(app.$('settingsDialog').hasAttribute('open'));
+    assert.equal(app.$('rateInput').value, '2050');
+
+    app.$('rateInput').value = '3000';
+    app.click('saveSettings');
+    assert.ok(!app.$('settingsDialog').hasAttribute('open'));
+    assert.equal(app.storage('espee_rate'), '3000');
+    assert.equal(app.$('ratePill').textContent, 'Custom rate');
+    assert.equal(app.$('rateStatus').textContent, 'Custom rate set by user');
+    assert.equal(app.$('rateDisplay').textContent, '₦3,000.00');
+    assert.equal(app.$('nairaInput').value, '3,000.00');
+
+    app.type('espeeInput', '2');
+    assert.equal(app.$('nairaInput').value, '6,000.00');
+    assert.equal(app.$('conversionResult').textContent, '₦6,000.00');
+
+    // Restoring the default value goes back to the reference label.
+    app.click('settingsBtn');
+    app.$('rateInput').value = '2050';
+    app.click('saveSettings');
+    assert.equal(app.$('ratePill').textContent, 'Reference rate');
+    assert.equal(app.$('rateStatus').textContent, 'Default reference rate');
+  });
+
+  test('a saved custom rate is restored on the next visit', () => {
+    const app = boot({ storage: { espee_rate: '3000' } });
+    assert.equal(app.$('ratePill').textContent, 'Custom rate');
+    assert.equal(app.$('rateDisplay').textContent, '₦3,000.00');
+    app.type('nairaInput', '6000');
+    assert.equal(app.$('espeeInput').value, '2.000000');
+  });
+
+  test('zero, negative, empty and non-numeric rates are rejected', () => {
+    const app = boot();
+    for (const bad of ['0', '-5', '', 'abc']) {
+      app.click('settingsBtn');
+      app.$('rateInput').value = bad;
+      app.click('saveSettings');
+      assert.ok(app.$('settingsDialog').hasAttribute('open'), `dialog should stay open for "${bad}"`);
+      assert.equal(app.state.alerts.length, 1, `alert shown for "${bad}"`);
+      assert.equal(app.$('ratePill').textContent, 'Reference rate');
+      assert.equal(app.$('rateDisplay').textContent, '₦2,050.00');
+      assert.equal(app.storage('espee_rate'), null);
+      app.click('cancelSettings');
+      app.state.alerts.length = 0;
+    }
+  });
+
+  test('invalid or negative stored rates are discarded, not used', () => {
+    for (const bad of ['-5', '0', 'abc', 'Infinity', 'NaN']) {
+      const app = boot({ storage: { espee_rate: bad } });
+      assert.equal(app.$('rateDisplay').textContent, '₦2,050.00', `stored "${bad}" should fall back to the default`);
+      assert.equal(app.$('rateStatus').textContent, 'Default reference rate');
+      assert.equal(app.storage('espee_rate'), null, `stored "${bad}" should be removed`);
+    }
+  });
+});
+
+describe('history', () => {
+  test('a calculation is recorded after typing pauses, with amount, rate and date/time', async () => {
+    const app = boot();
+    assert.ok(app.$('historyList').querySelector('.empty'));
+    app.type('espeeInput', '10');
+    assert.equal(app.historyItems().length, 0, 'debounced: not saved mid-typing');
+    await sleep(SAVE_SETTLE);
+    assert.equal(app.historyItems().length, 1);
+    const text = app.$('historyList').textContent;
+    assert.ok(text.includes('10.000000 Espees'));
+    assert.ok(text.includes('₦20,500.00'));
+    assert.ok(text.includes('Rate: ₦2,050.00'));
+    const stored = app.storedHistory();
+    assert.equal(stored.length, 1);
+    assert.equal(stored[0].e, 10);
+    assert.equal(stored[0].n, 20500);
+    assert.equal(stored[0].rate, 2050);
+    assert.ok(!Number.isNaN(Date.parse(stored[0].at)));
+  });
+
+  test('continuous typing is coalesced into a single entry', async () => {
+    const app = boot();
+    app.type('espeeInput', '1');
+    await sleep(300);
+    app.type('espeeInput', '12');
+    await sleep(300);
+    app.type('espeeInput', '123');
+    assert.equal(app.historyItems().length, 0);
+    await sleep(SAVE_SETTLE);
+    assert.equal(app.historyItems().length, 1);
+    assert.equal(app.storedHistory()[0].e, 123);
+  });
+
+  test('an empty or zero amount is not recorded', async () => {
+    const app = boot();
+    app.type('espeeInput', '0');
+    await sleep(SAVE_SETTLE);
+    assert.equal(app.historyItems().length, 0);
+    assert.equal(app.storage('espee_history'), null);
+  });
+
+  test('converting the same amount again does not duplicate the latest entry', async () => {
+    const app = boot();
+    app.type('espeeInput', '10');
+    await sleep(SAVE_SETTLE);
+    assert.equal(app.historyItems().length, 1);
+    app.click('swapBtn');
+    app.click('swapBtn');
+    app.type('espeeInput', '10');
+    await sleep(SAVE_SETTLE);
+    assert.equal(app.historyItems().length, 1);
+  });
+
+  test('copy, share and receipt save immediately without waiting for the debounce', () => {
+    for (const [action, check] of [
+      ['copyBtn', app => assert.equal(app.state.copied.length, 1)],
+      ['shareBtn', app => assert.equal(app.state.opened.length, 1)],
+      ['receiptBtn', app => assert.equal(app.state.downloads.length, 1)],
+    ]) {
+      const app = boot();
+      app.type('nairaInput', '500');
+      app.click(action);
+      check(app);
+      assert.equal(app.storedHistory().length, 1, `${action} should flush history`);
+      assert.equal(app.storedHistory()[0].n, 500);
+      assert.ok(Math.abs(app.storedHistory()[0].e - 500 / 2050) < 1e-12);
+    }
+  });
+
+  test('keeps at most the 20 most recent calculations, newest first', () => {
+    const app = boot();
+    for (let i = 1; i <= 25; i++) {
+      app.type('nairaInput', String(i * 100));
+      app.click('copyBtn'); // flushes the save synchronously
+    }
+    const stored = app.storedHistory();
+    assert.equal(stored.length, 20);
+    assert.equal(stored[0].n, 2500);
+    assert.equal(stored[19].n, 600);
+    assert.equal(app.historyItems().length, 20);
+    assert.ok(app.historyItems()[0].textContent.includes('₦2,500.00'));
+    assert.ok(app.historyItems()[19].textContent.includes('₦600.00'));
+  });
+
+  test('clear history empties the list and storage after confirmation', async () => {
+    const app = boot();
+    app.type('nairaInput', '500');
+    app.click('copyBtn');
+    assert.equal(app.historyItems().length, 1);
+    app.click('clearHistory');
+    assert.equal(app.state.confirmMessages.length, 1);
+    assert.equal(app.historyItems().length, 0);
+    assert.deepEqual(app.storedHistory(), []);
+    assert.ok(app.$('historyList').querySelector('.empty'));
+  });
+
+  test('declining the confirmation keeps the history', () => {
+    const app = boot({ confirmResult: false });
+    app.type('nairaInput', '500');
+    app.click('copyBtn');
+    app.click('clearHistory');
+    assert.equal(app.historyItems().length, 1);
+    assert.equal(app.storedHistory().length, 1);
+  });
+
+  test('clearing history cancels a pending debounced save', async () => {
+    const app = boot();
+    app.type('nairaInput', '777');
+    app.click('clearHistory');
+    await sleep(SAVE_SETTLE);
+    assert.equal(app.historyItems().length, 0);
+    assert.equal(app.storage('espee_history'), '[]');
+  });
+
+  test('history is restored on the next visit', () => {
+    const first = boot();
+    first.type('nairaInput', '4100');
+    first.click('shareBtn');
+    const saved = first.storage('espee_history');
+    const second = boot({ storage: { espee_history: saved } });
+    assert.equal(second.historyItems().length, 1);
+    assert.ok(second.$('historyList').textContent.includes('2.000000 Espees'));
+    assert.ok(second.$('historyList').textContent.includes('₦4,100.00'));
+  });
+
+  test('malformed or tampered stored history is ignored safely', () => {
+    assert.equal(boot({ storage: { espee_history: 'not json' } }).historyItems().length, 0);
+    assert.equal(boot({ storage: { espee_history: '{"a":1}' } }).historyItems().length, 0);
+    assert.equal(boot({ storage: { espee_history: '42' } }).historyItems().length, 0);
+
+    const tampered = JSON.stringify([
+      { e: 1, n: 2050, rate: 2050, source: 'espee', at: '2026-01-01T00:00:00.000Z' },
+      { e: '<img src=x onerror=alert(1)>', n: 1, rate: 2050, at: '2026-01-01T00:00:00.000Z' },
+      { e: 1, n: 1, rate: -1, at: '2026-01-01T00:00:00.000Z' },
+      { e: 1, n: 1, rate: 2050, at: 'not a date' },
+      null,
+    ]);
+    const app = boot({ storage: { espee_history: tampered } });
+    assert.equal(app.historyItems().length, 1);
+    assert.equal(app.$('historyList').querySelector('img'), null);
+  });
+});
+
+describe('appearance', () => {
+  test('follows the device theme by default', () => {
+    assert.equal(boot({ dark: false }).document.documentElement.dataset.theme, 'light');
+    assert.equal(boot({ dark: true }).document.documentElement.dataset.theme, 'dark');
+  });
+
+  test('theme button toggles the visible theme, including from system preference', () => {
+    const light = boot({ dark: false });
+    light.click('themeBtn');
+    assert.equal(light.document.documentElement.dataset.theme, 'dark');
+    assert.equal(light.storage('espee_theme'), 'dark');
+    light.click('themeBtn');
+    assert.equal(light.document.documentElement.dataset.theme, 'light');
+    assert.equal(light.storage('espee_theme'), 'light');
+
+    // On a dark device with "system" selected, the first click must visibly switch to light.
+    const dark = boot({ dark: true });
+    assert.equal(dark.document.documentElement.dataset.theme, 'dark');
+    dark.click('themeBtn');
+    assert.equal(dark.document.documentElement.dataset.theme, 'light');
+    assert.equal(dark.storage('espee_theme'), 'light');
+    dark.click('themeBtn');
+    assert.equal(dark.document.documentElement.dataset.theme, 'dark');
+  });
+
+  test('system preference follows live device changes until a manual choice is made', () => {
+    const app = boot({ dark: false });
+    app.window.__setPrefersDark(true);
+    assert.equal(app.document.documentElement.dataset.theme, 'dark');
+    app.window.__setPrefersDark(false);
+    assert.equal(app.document.documentElement.dataset.theme, 'light');
+
+    app.click('themeBtn'); // explicit dark
+    app.window.__setPrefersDark(false);
+    assert.equal(app.document.documentElement.dataset.theme, 'dark');
+  });
+
+  test('appearance can be chosen in Settings and persisted', () => {
+    const app = boot();
+    app.click('settingsBtn');
+    assert.equal(app.$('themeSelect').value, 'system');
+    app.$('themeSelect').value = 'dark';
+    app.click('saveSettings');
+    assert.equal(app.document.documentElement.dataset.theme, 'dark');
+    assert.equal(app.storage('espee_theme'), 'dark');
+
+    const next = boot({ storage: { espee_theme: 'dark' } });
+    assert.equal(next.document.documentElement.dataset.theme, 'dark');
+    next.click('settingsBtn');
+    assert.equal(next.$('themeSelect').value, 'dark');
+
+    const bogus = boot({ storage: { espee_theme: 'neon' } });
+    assert.equal(bogus.document.documentElement.dataset.theme, 'light');
+  });
+});
+
+describe('copy, share and PNG receipt', () => {
+  test('copy result writes the summary and confirms', async () => {
+    const app = boot();
+    app.type('nairaInput', '500');
+    app.click('copyBtn');
+    await sleep(0);
+    assert.equal(app.state.copied.length, 1);
+    const text = app.state.copied[0];
+    assert.ok(text.includes('0.243902 Espees = ₦500.00'));
+    assert.ok(text.includes('Rate: 1 Espees = ₦2,050.00'));
+    assert.ok(text.includes('informational only'));
+    assert.equal(app.$('copyBtn').textContent, 'Copied!');
+  });
+
+  test('copy falls back to an alert when clipboard access is unavailable', async () => {
+    const app = boot({ clipboard: false });
+    app.type('nairaInput', '500');
+    app.click('copyBtn');
+    await sleep(0);
+    assert.equal(app.state.copied.length, 0);
+    assert.equal(app.state.alerts.length, 1);
+    assert.ok(app.state.alerts[0].includes('0.243902 Espees = ₦500.00'));
+    assert.equal(app.$('copyBtn').textContent, 'Copy result');
+  });
+
+  test('WhatsApp share opens wa.me with the encoded summary', () => {
+    const app = boot();
+    app.type('nairaInput', '500');
+    app.click('shareBtn');
+    assert.equal(app.state.opened.length, 1);
+    assert.ok(app.state.opened[0].startsWith('https://wa.me/?text='));
+    const text = decodeURIComponent(app.state.opened[0].split('text=')[1]);
+    assert.ok(text.includes('0.243902 Espees = ₦500.00'));
+    assert.ok(text.includes('rate not verified'));
+  });
+
+  test('PNG receipt downloads with branding, amounts, rate and disclaimer', () => {
+    const app = boot();
+    app.type('nairaInput', '500');
+    app.click('receiptBtn');
+    assert.equal(app.state.downloads.length, 1);
+    assert.equal(app.state.downloads[0].download, 'espeeunit-conversion.png');
+    assert.equal(app.state.downloads[0].href, 'data:image/png;base64,STUB');
+    const drawn = app.state.canvasText;
+    for (const expected of ['EspeeUnit', 'INFORMATIONAL CONVERSION RECORD', '0.243902 Espees', '₦500.00', '1 Espees = ₦2,050.00']) {
+      assert.ok(drawn.includes(expected), `receipt should draw "${expected}"`);
+    }
+    assert.ok(drawn.some(t => t.includes('Independent calculator. Rate not independently verified. Not proof of payment.')), 'receipt disclaimer is drawn');
+  });
+});
+
+describe('hero and Espees wording', () => {
+  test('hero has no tagline eyebrow and shows the Espees to Naira headline', () => {
+    const app = boot();
+    const hero = app.document.querySelector('.hero');
+    assert.ok(hero);
+    assert.equal(hero.querySelector('.eyebrow'), null, 'eyebrow tagline is removed');
+    assert.doesNotMatch(hero.textContent, /Simple\s*•\s*Clear\s*•\s*Independent/);
+    const headline = hero.querySelector('h1').innerHTML.replace(/<br\s*\/?>/gi, ' ').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+    assert.equal(headline, 'Espees to Naira, made simple.');
+    assert.equal(app.document.title, 'EspeeUnit — Espees to Naira Calculator');
+    assert.equal(app.document.querySelector('meta[name="description"]').content, 'EspeeUnit is an independent Espees and Nigerian Naira calculator.');
+    assert.doesNotMatch(html, /\.eyebrow\{/, 'unused eyebrow styles are removed');
+  });
+
+  test('hero layout is responsive: two-line headline on phones, single line on tablet/desktop with a wider subtitle', () => {
+    assert.ok(html.includes('@media(min-width:761px){.hero{margin:34px auto 38px}.hero h1 br{display:none}.hero p{max-width:720px;font-size:17px}}'));
+    assert.match(html, /<h1>Espees to Naira,<br> made simple\.<\/h1>/, 'space after <br> so the single-line desktop headline keeps word spacing');
+
+    // Desktop rule hides the forced break so the headline renders on a single line;
+    // the space after <br> keeps "Naira, made" separated once the break is hidden.
+    assert.ok(html.includes('@media(max-width:760px){') && html.includes('.hero{margin:26px auto 28px}'), 'phone spacing rule still present');
+    assert.match(html, /<h1>Espees to Naira,<br> made simple\.<\/h1>/);
+  });
+
+  test('no bare "Espee" remains in the visible copy or shipped text files', () => {
+    const app = boot();
+    const visible = app.document.body.textContent.replace(/EspeeUnit/g, '');
+    assert.doesNotMatch(visible, /Espee(?!s)/, 'visible copy should use "Espees" everywhere');
+    assert.doesNotMatch(visible, /\bESPEE\b/, 'uppercase field label should read ESPEES');
+    assert.match(visible, /Espees to Naira/);
+    for (const file of ['index.html', 'manifest.webmanifest', 'README.txt']) {
+      const text = readFileSync(path.join(root, file), 'utf8').replace(/EspeeUnit/g, '').replace(/ESPEEUNIT/g, '');
+      assert.doesNotMatch(text, /Espee\b|ESPEE\b/, `${file} should not contain the singular "Espee"`);
+    }
+  });
+});
+
+describe('accessibility and disclosures', () => {
+  test('results are announced, labels exist and every button has an accessible name', () => {
+    const app = boot();
+    const { document } = app;
+    assert.equal(document.documentElement.lang, 'en');
+    assert.equal(app.$('conversionResult').getAttribute('aria-live'), 'polite');
+    assert.equal(app.$('conversionResult').getAttribute('aria-atomic'), 'true');
+
+    const dialog = app.$('settingsDialog');
+    const labelledBy = dialog.getAttribute('aria-labelledby');
+    assert.ok(labelledBy && document.getElementById(labelledBy), 'dialog is labelled by an existing element');
+    assert.equal(document.getElementById(labelledBy).textContent, 'Calculator settings');
+    const describedBy = dialog.getAttribute('aria-describedby');
+    assert.ok(describedBy && document.getElementById(describedBy), 'dialog description exists');
+
+    for (const id of ['espeeInput', 'nairaInput', 'rateInput', 'themeSelect']) {
+      assert.ok(document.querySelector(`label[for="${id}"]`), `label for ${id}`);
+    }
+    for (const button of document.querySelectorAll('button')) {
+      const name = (button.getAttribute('aria-label') || button.textContent || '').trim();
+      assert.ok(name.length > 0, `button "${button.id || button.className}" needs an accessible name`);
+    }
+  });
+
+  test('stylesheet provides a visible keyboard focus style', () => {
+    assert.match(html, /:focus-visible\{[^}]*outline:3px solid var\(--blue\)/);
+    assert.match(html, /\.field:focus-within\{[^}]*box-shadow/);
+  });
+
+  test('independence and non-verification disclaimers are present', () => {
+    const app = boot();
+    const page = app.document.body.textContent;
+    assert.match(page, /independent/i);
+    assert.match(page, /not verified or guaranteed/i);
+    assert.match(page, /not proof of a payment or transaction/i);
+    assert.match(page, /does not imply official approval/i);
+    assert.match(page, /does not independently verify the rate/i);
+    assert.match(page, /default reference rate/i);
+    assert.doesNotMatch(html, /loveworld[^<]*(logo|official)/i);
+  });
+});

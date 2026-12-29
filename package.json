@@ -1,0 +1,12 @@
+{
+  "name": "espeeunit",
+  "version": "1.0.0",
+  "private": true,
+  "description": "EspeeUnit static PWA. This package.json exists only for the dev-only acceptance tests; the site itself has no runtime dependencies.",
+  "scripts": {
+    "test": "node --test tests/"
+  },
+  "devDependencies": {
+    "jsdom": "^31.3.0"
+  }
+}

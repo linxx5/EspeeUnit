@@ -1,0 +1,253 @@
+// Offline/PWA checks: manifest + icon files, and the service worker logic
+// executed in a Node vm with mocked caches/fetch.
+import { test, describe } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+import vm from 'node:vm';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const read = name => readFileSync(path.join(root, name), 'utf8');
+const ORIGIN = 'https://espeeunit.test';
+const BASE = ORIGIN + '/';
+
+const swSource = read('sw.js');
+const html = read('index.html');
+const manifest = JSON.parse(read('manifest.webmanifest'));
+const cacheName = swSource.match(/const CACHE='([^']+)'/)[1];
+const filesInSW = swSource.match(/const FILES=\[([^\]]+)\]/)[1].match(/'([^']+)'/g).map(s => s.slice(1, -1));
+
+function pngSize(file) {
+  const buf = readFileSync(path.join(root, file));
+  const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  assert.ok(buf.subarray(0, 8).equals(signature), `${file} should be a PNG`);
+  return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+}
+
+describe('PWA assets', () => {
+  test('manifest is installable: standalone, scoped, with any and maskable icons', () => {
+    assert.equal(manifest.display, 'standalone');
+    assert.equal(manifest.name, 'EspeeUnit — Espees to Naira Calculator');
+    assert.equal(manifest.description, 'Independent Espees and Nigerian Naira calculator');
+    assert.equal(manifest.start_url, './');
+    assert.equal(manifest.scope, './');
+    assert.ok(manifest.icons.some(i => i.purpose === 'any'), 'has an "any" icon');
+    assert.ok(manifest.icons.some(i => i.purpose === 'maskable'), 'has a dedicated maskable icon');
+    assert.ok(manifest.icons.some(i => i.sizes === '192x192' && i.type === 'image/png'), 'has 192px PNG');
+    assert.ok(manifest.icons.some(i => i.sizes === '512x512' && i.type === 'image/png'), 'has 512px PNG');
+    for (const icon of manifest.icons) {
+      assert.ok(existsSync(path.join(root, icon.src)), `icon file exists: ${icon.src}`);
+    }
+  });
+
+  test('PNG icons have the declared dimensions and full-bleed maskable/Apple icons', () => {
+    assert.deepEqual(pngSize('icon-512.png'), { width: 512, height: 512 });
+    assert.deepEqual(pngSize('icon-maskable-512.png'), { width: 512, height: 512 });
+    assert.deepEqual(pngSize('apple-touch-icon.png'), { width: 180, height: 180 });
+    assert.deepEqual(pngSize('icon-192.png'), { width: 192, height: 192 });
+
+    const maskableSvg = read('icon-maskable.svg');
+    assert.match(maskableSvg, /<rect width="512" height="512" fill="url\(#g\)"\/>/, 'maskable SVG background is full-bleed (no rounded corners)');
+  });
+
+  test('index.html links the favicon and Apple touch icon', () => {
+    assert.match(html, /<link rel="manifest" href="manifest\.webmanifest">/);
+    assert.match(html, /<link rel="icon" href="icon\.svg" type="image\/svg\+xml">/);
+    assert.match(html, /<link rel="apple-touch-icon" href="apple-touch-icon\.png">/);
+    assert.match(html, /<meta name="apple-mobile-web-app-capable" content="yes">/);
+    assert.ok(existsSync(path.join(root, 'apple-touch-icon.png')));
+  });
+
+  test('every file pre-cached by the service worker exists (addAll fails on a single 404)', () => {
+    assert.ok(filesInSW.length >= 9);
+    for (const file of filesInSW) {
+      const target = file === './' ? 'index.html' : file.replace(/^\.\//, '');
+      assert.ok(existsSync(path.join(root, target)), `service worker caches missing file: ${file}`);
+    }
+    assert.match(cacheName, /^espeeunit-v\d+$/);
+  });
+});
+
+function basicResponse(body, { status = 200 } = {}) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    type: 'basic',
+    body,
+    clone() { return basicResponse(body, { status }); },
+  };
+}
+
+function createSW() {
+  const handlers = {};
+  const cachesStore = new Map(); // cacheName -> Map(url -> response)
+  const flags = { skipWaiting: false, claimed: false };
+  const fetchCalls = [];
+  const net = { version: 'v1', offline: false, overrides: {} };
+
+  const network = async url => {
+    const { pathname } = new URL(url);
+    fetchCalls.push(url);
+    if (net.offline) throw new Error('offline');
+    if (net.overrides[pathname]) return net.overrides[pathname]();
+    return basicResponse(`${net.version}:${pathname}`);
+  };
+
+  const caches = {
+    async open(name) {
+      if (!cachesStore.has(name)) cachesStore.set(name, new Map());
+      const map = cachesStore.get(name);
+      return {
+        async addAll(files) {
+          for (const f of files) {
+            const url = new URL(f, BASE).href;
+            map.set(url, await network(url));
+          }
+        },
+        async put(req, res) {
+          const url = new URL(typeof req === 'string' ? req : req.url, BASE).href;
+          map.set(url, res);
+        },
+      };
+    },
+    async keys() { return [...cachesStore.keys()]; },
+    async delete(name) { return cachesStore.delete(name); },
+    async match(req, opts = {}) {
+      const target = new URL(typeof req === 'string' ? req : req.url, BASE);
+      if (opts.ignoreSearch) target.search = '';
+      for (const map of cachesStore.values()) {
+        for (const [key, value] of map) {
+          const k = new URL(key);
+          if (opts.ignoreSearch) k.search = '';
+          if (k.href === target.href) return value;
+        }
+      }
+      return undefined;
+    },
+  };
+
+  const self = {
+    location: { origin: ORIGIN },
+    addEventListener: (type, fn) => { handlers[type] = fn; },
+    skipWaiting: () => { flags.skipWaiting = true; return Promise.resolve(); },
+    clients: { claim: () => { flags.claimed = true; return Promise.resolve(); } },
+  };
+  const context = vm.createContext({
+    URL, Response, self, caches,
+    fetch: req => network(new URL(typeof req === 'string' ? req : req.url, BASE).href),
+  });
+  vm.runInContext(swSource, context, { filename: 'sw.js' });
+
+  return {
+    handlers, cachesStore, flags, fetchCalls, net,
+    cached: url => cachesStore.get(cacheName)?.get(new URL(url, BASE).href),
+    async lifecycle(type) {
+      const waits = [];
+      handlers[type]({ waitUntil: p => waits.push(p) });
+      await Promise.all(waits);
+    },
+    async fetch(request) {
+      const waits = [];
+      let responder = null;
+      handlers.fetch({
+        request,
+        waitUntil: p => waits.push(p),
+        respondWith: p => { responder = p; },
+      });
+      if (!responder) return { called: false, response: null };
+      const response = await responder;
+      for (let i = 0; i < waits.length; i++) await waits[i].catch(() => {});
+      return { called: true, response };
+    },
+  };
+}
+
+const req = (url, extra = {}) => ({ method: 'GET', url: new URL(url, BASE).href, mode: 'cors', ...extra });
+
+describe('service worker lifecycle', () => {
+  test('install pre-caches the shell and activates immediately (skipWaiting)', async () => {
+    const sw = createSW();
+    await sw.lifecycle('install');
+    assert.equal(sw.flags.skipWaiting, true);
+    const cache = sw.cachesStore.get(cacheName);
+    assert.ok(cache, `cache ${cacheName} created`);
+    for (const f of filesInSW) {
+      const url = new URL(f, BASE).href;
+      assert.ok(cache.has(url), `pre-cached ${f}`);
+    }
+  });
+
+  test('activate removes old caches and claims open clients', async () => {
+    const sw = createSW();
+    sw.cachesStore.set('espeeunit-v1', new Map([[BASE, basicResponse('old')]]));
+    await sw.lifecycle('install');
+    await sw.lifecycle('activate');
+    assert.equal(sw.cachesStore.has('espeeunit-v1'), false, 'old cache deleted');
+    assert.equal(sw.cachesStore.has(cacheName), true, 'current cache kept');
+    assert.equal(sw.flags.claimed, true);
+  });
+});
+
+describe('service worker fetch strategy', () => {
+  test('serves cached shell immediately, then refreshes it in the background (stale-while-revalidate)', async () => {
+    const sw = createSW();
+    await sw.lifecycle('install');
+
+    sw.net.version = 'v2';
+    const first = await sw.fetch(req('./', { mode: 'navigate' }));
+    assert.equal(first.response.body, 'v1:/', 'first response comes from cache');
+    assert.equal(sw.cached('./').body, 'v2:/', 'cache refreshed in the background');
+
+    const second = await sw.fetch(req('./', { mode: 'navigate' }));
+    assert.equal(second.response.body, 'v2:/', 'next response serves the refreshed copy');
+  });
+
+  test('caches uncached same-origin responses when online', async () => {
+    const sw = createSW();
+    await sw.lifecycle('install');
+    const res = await sw.fetch(req('/extra.txt'));
+    assert.equal(res.response.body, 'v1:/extra.txt');
+    assert.equal(sw.cached('/extra.txt').body, 'v1:/extra.txt');
+  });
+
+  test('cached pages still match when the URL has a query string', async () => {
+    const sw = createSW();
+    await sw.lifecycle('install');
+    const res = await sw.fetch(req('/index.html?utm_source=share'));
+    assert.equal(res.response.body, 'v1:/index.html');
+  });
+
+  test('deep-link navigation works offline by falling back to the cached app shell', async () => {
+    const sw = createSW();
+    await sw.lifecycle('install');
+    sw.net.offline = true;
+    const res = await sw.fetch(req('/some/deep/link', { mode: 'navigate' }));
+    assert.equal(res.response.body, 'v1:/index.html');
+  });
+
+  test('offline uncached non-navigation requests fail cleanly instead of hanging', async () => {
+    const sw = createSW();
+    await sw.lifecycle('install');
+    sw.net.offline = true;
+    const res = await sw.fetch(req('/api/data'));
+    assert.equal(res.response.type, 'error');
+    assert.equal(res.response.status, 0);
+  });
+
+  test('error responses (404) are not written to the cache', async () => {
+    const sw = createSW();
+    await sw.lifecycle('install');
+    sw.net.overrides['/missing.txt'] = () => basicResponse('missing', { status: 404 });
+    const res = await sw.fetch(req('/missing.txt'));
+    assert.equal(res.response.status, 404);
+    assert.equal(sw.cached('/missing.txt'), undefined);
+  });
+
+  test('non-GET and cross-origin requests are left to the browser', async () => {
+    const sw = createSW();
+    await sw.lifecycle('install');
+    assert.equal((await sw.fetch({ method: 'POST', url: BASE + 'submit', mode: 'cors' })).called, false);
+    assert.equal((await sw.fetch(req('https://other.example/app.js'))).called, false);
+  });
+});
