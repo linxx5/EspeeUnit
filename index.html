@@ -89,7 +89,8 @@ button:focus-visible,summary:focus-visible,select:focus-visible,.settinginput:fo
 <script>
 (() => {
 const DEFAULT_RATE=2050, MAX_HISTORY=20, SAVE_DELAY=800;
-const KEYS={rate:'espee_rate',rateAt:'espee_rate_at',theme:'espee_theme',history:'espee_history',last:'espee_last'};
+const KEYS={rate:'espee_rate',rateAt:'espee_rate_at',theme:'espee_theme',history:'espee_history',last:'espee_last',installed:'espee_installed',dismissed:'espee_install_dismissed'};
+const UPDATED_KEY='espee_updated';
 const THEMES=['system','light','dark'];
 const $=id=>document.getElementById(id);
 let toastTimer=null;
@@ -233,26 +234,50 @@ if(themeChoice==='system')matchMedia('(prefers-color-scheme: dark)').addEventLis
 // Connectivity notice: the offline bar is shown ONLY while the browser reports
 // offline and is hidden again automatically on the 'online' event.
 let deferredInstall=null;
+function isStandalone(){
+ try{return ['standalone','minimal-ui','fullscreen','window-controls-overlay'].some(m=>matchMedia('(display-mode: '+m+')').matches)||navigator.standalone===true;}catch{return false;}
+}
+// An installed app (standalone display, a recorded install, or a related app the
+// browser reports as installed) must never be asked to install again.
+function isInstalled(){return storeGet(KEYS.installed)==='1'||isStandalone();}
 function updateConnectivity(){
  const off=!navigator.onLine;
  $('netBar').hidden=!off;
- $('installBar').hidden=off||!deferredInstall||storeGet('espee_install_dismissed')==='1';
+ $('installBar').hidden=off||!deferredInstall||isInstalled()||storeGet(KEYS.dismissed)==='1';
 }
+if(isStandalone())storeSet(KEYS.installed,'1');
 window.addEventListener('offline',()=>{updateConnectivity();showToast("You're offline — the calculator still works");});
 window.addEventListener('online',()=>{updateConnectivity();showToast('Back online');});
-window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();deferredInstall=e;updateConnectivity();});
-window.addEventListener('appinstalled',()=>{deferredInstall=null;updateConnectivity();showToast('EspeeUnit installed');});
-$('installBtn').addEventListener('click',async()=>{const p=deferredInstall;if(!p)return;deferredInstall=null;p.prompt();try{await p.userChoice;}catch{}updateConnectivity();});
-$('installDismiss').addEventListener('click',()=>{storeSet('espee_install_dismissed','1');updateConnectivity();});
+window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();if(isInstalled())return;deferredInstall=e;updateConnectivity();});
+window.addEventListener('appinstalled',()=>{storeSet(KEYS.installed,'1');deferredInstall=null;updateConnectivity();showToast('EspeeUnit installed');});
+try{matchMedia('(display-mode: standalone)').addEventListener?.('change',e=>{if(e.matches){storeSet(KEYS.installed,'1');deferredInstall=null;updateConnectivity();}});}catch{}
+if(navigator.getInstalledRelatedApps)Promise.resolve().then(()=>navigator.getInstalledRelatedApps()).then(apps=>{if(apps&&apps.length){storeSet(KEYS.installed,'1');deferredInstall=null;updateConnectivity();}}).catch(()=>{});
+$('installBtn').addEventListener('click',async()=>{const p=deferredInstall;if(!p)return;deferredInstall=null;p.prompt();try{const c=await p.userChoice;if(c&&c.outcome==='accepted')storeSet(KEYS.installed,'1');}catch{}updateConnectivity();});
+$('installDismiss').addEventListener('click',()=>{storeSet(KEYS.dismissed,'1');updateConnectivity();});
 
 applyTheme();updateRateUI();renderHistory();
 if(!restoreLast())calculate('espee');
 updateConnectivity();
+// After a service-worker update the page reloads once; tell the user it's now on the latest version.
+let justUpdated=false;try{justUpdated=sessionStorage.getItem(UPDATED_KEY)==='1';if(justUpdated)sessionStorage.removeItem(UPDATED_KEY);}catch{}
+if(justUpdated)setTimeout(()=>showToast('EspeeUnit updated to the latest version'),500);
 if('serviceWorker' in navigator && location.protocol.startsWith('http'))window.addEventListener('load',()=>{
- const sw=navigator.serviceWorker, hadController=!!sw.controller;
- let reloading=false;
- sw.addEventListener('controllerchange',()=>{if(!hadController||reloading)return;reloading=true;location.reload();});
- sw.register('./sw.js').then(reg=>reg.update().catch(()=>{})).catch(()=>{});
+ const sw=navigator.serviceWorker;
+ // hadController tracks whether this page has a controller (or was claimed once already).
+ // The first claim of a fresh, uncontrolled page is just the initial install: no reload.
+ // Any later controllerchange while the page is open means a new version took over: reload once and say so.
+ let hadController=!!sw.controller, reloading=false;
+ sw.addEventListener('controllerchange',()=>{
+  if(!hadController){hadController=true;return;}
+  if(reloading)return;
+  reloading=true;try{sessionStorage.setItem(UPDATED_KEY,'1');}catch{}location.reload();
+ });
+ sw.register('./sw.js').then(reg=>{
+  const check=()=>reg.update().catch(()=>{});
+  check();
+  // Installed apps can stay open for days: check again whenever the app returns to the foreground.
+  document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')check();});
+ }).catch(()=>{});
 });
 })();
 </script>

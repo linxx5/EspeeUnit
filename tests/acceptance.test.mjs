@@ -20,8 +20,8 @@ const espeeFmt = n => fmt(n, 6);
 const espee = (naira, rate = 2050) => espeeFmt(naira / rate);
 
 function boot(options = {}) {
-  const { dark = false, storage = {}, clipboard = true, confirmResult = true, online = true, share = false } = options;
-  const state = { alerts: [], opened: [], copied: [], downloads: [], canvasText: [], confirmMessages: [], jsErrors: [], shared: [], prompts: [] };
+  const { dark = false, storage = {}, clipboard = true, confirmResult = true, online = true, share = false, standalone = false, relatedApps = null, session = {}, sw = false } = options;
+  const state = { alerts: [], opened: [], copied: [], downloads: [], canvasText: [], confirmMessages: [], jsErrors: [], shared: [], prompts: [], sw: { registerCalls: 0, updateCalls: 0 } };
   const virtualConsole = new VirtualConsole();
   virtualConsole.on('jsdomError', err => {
     if (!/Could not parse CSS/i.test(err.message)) state.jsErrors.push(err);
@@ -37,13 +37,42 @@ function boot(options = {}) {
       const mqListeners = [];
       window.matchMedia = q => ({
         media: q,
-        get matches() { return q.includes('dark') ? prefersDark : false; },
+        get matches() {
+          if (q.includes('prefers-color-scheme: dark')) return prefersDark;
+          if (q.includes('display-mode: standalone')) return standalone;
+          return false;
+        },
         addEventListener(ev, fn) { if (ev === 'change') mqListeners.push(fn); },
         removeEventListener() {},
       });
       window.__setPrefersDark = v => { prefersDark = v; mqListeners.forEach(fn => fn({ matches: v })); };
 
       for (const [k, v] of Object.entries(storage)) window.localStorage.setItem(k, v);
+      for (const [k, v] of Object.entries(session)) window.sessionStorage.setItem(k, v);
+
+      if (relatedApps) {
+        Object.defineProperty(window.navigator, 'getInstalledRelatedApps', {
+          configurable: true,
+          value: async () => relatedApps,
+        });
+      }
+      if (sw) {
+        const swListeners = {};
+        const controller = sw === 'controlled' ? {} : null;
+        state.sw.controller = controller;
+        state.sw.fire = (type, ev = {}) => (swListeners[type] || []).forEach(fn => fn(ev));
+        Object.defineProperty(window.navigator, 'serviceWorker', {
+          configurable: true,
+          value: {
+            controller,
+            addEventListener(type, fn) { (swListeners[type] ||= []).push(fn); },
+            register: async () => {
+              state.sw.registerCalls++;
+              return { update: async () => { state.sw.updateCalls++; } };
+            },
+          },
+        });
+      }
 
       const dlgProto = (window.HTMLDialogElement || window.HTMLElement).prototype;
       dlgProto.showModal = function () { this.setAttribute('open', ''); };
@@ -89,6 +118,7 @@ function boot(options = {}) {
     click(id) { $(id).click(); },
     setOnline(v) { window.__setOnline(v); },
     storage: key => window.localStorage.getItem(key),
+    session: key => window.sessionStorage.getItem(key),
     historyItems: () => [...document.querySelectorAll('#historyList .historyitem')],
     storedHistory: () => JSON.parse(window.localStorage.getItem('espee_history') || 'null'),
   };
@@ -749,7 +779,144 @@ describe('connectivity notice and install banner', () => {
     second.window.dispatchEvent(new second.window.Event('beforeinstallprompt', { cancelable: true }));
     assert.equal(second.$('installBar').hidden, true, 'a dismissed banner stays dismissed');
   });
+});
 
+describe('installed apps are not prompted to install again', () => {
+  const installPrompt = (app, outcome = 'accepted') => {
+    const ev = new app.window.Event('beforeinstallprompt', { cancelable: true });
+    ev.prompt = () => app.state.prompts.push('prompt');
+    ev.userChoice = Promise.resolve({ outcome });
+    return ev;
+  };
+
+  test('after the user installs the app, the install banner never comes back', async () => {
+    const app = boot();
+    app.window.dispatchEvent(installPrompt(app, 'accepted'));
+    assert.equal(app.$('installBar').hidden, false);
+
+    app.click('installBtn');
+    await sleep(0);
+    assert.equal(app.storage('espee_installed'), '1', 'an accepted install is remembered');
+    assert.equal(app.$('installBar').hidden, true);
+    app.window.dispatchEvent(new app.window.Event('appinstalled')); // the browser confirms the install
+    assert.equal(app.$('toastMsg').textContent, 'EspeeUnit installed');
+
+    // The browser offers installation again later: no banner, no stale prompt.
+    app.window.dispatchEvent(installPrompt(app, 'accepted'));
+    assert.equal(app.$('installBar').hidden, true, 'an installed app is never asked to install again');
+    app.click('installBtn');
+    assert.deepEqual(app.state.prompts, ['prompt'], 'the install dialog is not offered a second time');
+
+    // A later visit in a regular browser tab on the same device stays clean too.
+    const revisit = boot({ storage: { espee_installed: '1' } });
+    revisit.window.dispatchEvent(installPrompt(revisit));
+    assert.equal(revisit.$('installBar').hidden, true);
+  });
+
+  test('dismissing the browser install dialog does not mark the app as installed', async () => {
+    const app = boot();
+    app.window.dispatchEvent(installPrompt(app, 'dismissed'));
+    app.click('installBtn');
+    await sleep(0);
+    assert.equal(app.storage('espee_installed'), null);
+    assert.notEqual(app.$('toastMsg').textContent, 'EspeeUnit installed');
+
+    app.window.dispatchEvent(installPrompt(app));
+    assert.equal(app.$('installBar').hidden, false, 'still installable, so the banner may return');
+  });
+
+  test('appinstalled (installed via browser UI or another tab) suppresses the banner', () => {
+    const app = boot();
+    app.window.dispatchEvent(installPrompt(app));
+    assert.equal(app.$('installBar').hidden, false);
+
+    app.window.dispatchEvent(new app.window.Event('appinstalled'));
+    assert.equal(app.storage('espee_installed'), '1');
+    assert.equal(app.$('installBar').hidden, true);
+    assert.equal(app.$('toastMsg').textContent, 'EspeeUnit installed');
+
+    app.window.dispatchEvent(installPrompt(app));
+    assert.equal(app.$('installBar').hidden, true);
+  });
+
+  test('an app opened in standalone display mode records the install and hides the banner', () => {
+    const app = boot({ standalone: true });
+    assert.equal(app.storage('espee_installed'), '1');
+    app.window.dispatchEvent(installPrompt(app));
+    assert.equal(app.$('installBar').hidden, true, 'standalone installs are never prompted again');
+    app.click('installBtn');
+    assert.deepEqual(app.state.prompts, []);
+  });
+
+  test('a browser-reported installed related app suppresses the banner', async () => {
+    const notInstalled = boot({ relatedApps: [] });
+    await sleep(0);
+    notInstalled.window.dispatchEvent(installPrompt(notInstalled));
+    assert.equal(notInstalled.$('installBar').hidden, false, 'nothing installed yet, so the banner is allowed');
+    assert.equal(notInstalled.storage('espee_installed'), null);
+
+    const installed = boot({ relatedApps: [{ platform: 'webapp', id: 'https://linxx5.github.io/EspeeUnit/' }] });
+    await sleep(0);
+    assert.equal(installed.storage('espee_installed'), '1');
+    installed.window.dispatchEvent(installPrompt(installed));
+    assert.equal(installed.$('installBar').hidden, true);
+  });
+
+  test('installed users are told once when an app update has been applied', async () => {
+    const fresh = boot();
+    await sleep(600);
+    assert.equal(fresh.$('toast').classList.contains('show'), false, 'ordinary launches show no update notice');
+
+    const app = boot({ session: { espee_updated: '1' } });
+    assert.equal(app.$('toast').classList.contains('show'), false, 'the notice waits for the reloaded page');
+    await sleep(600);
+    assert.equal(app.$('toastMsg').textContent, 'EspeeUnit updated to the latest version');
+    assert.equal(app.$('toast').classList.contains('show'), true);
+    assert.equal(app.session('espee_updated'), null, 'the update notice is shown only once');
+  });
+
+  test('a new service worker taking over reloads once and flags the update for the reloaded page', async () => {
+    const app = boot({ sw: 'controlled' });
+    await sleep(80); // let the window load handler register the service worker
+    if (!app.state.sw.registerCalls) { app.window.dispatchEvent(new app.window.Event('load')); await sleep(0); }
+    assert.ok(app.state.sw.registerCalls >= 1, 'service worker registered');
+    assert.ok(app.state.sw.updateCalls >= 1, 'an update check runs right away');
+
+    app.state.sw.fire('controllerchange');
+    assert.equal(app.session('espee_updated'), '1', 'the update flag survives the automatic reload');
+    assert.ok(app.state.jsErrors.some(e => /navigation/i.test(e.message || '')), 'the page reloads to pick up the new version');
+  });
+
+  test('the first ever service worker install does not reload or claim an update, and returning to the app re-checks for updates', async () => {
+    const first = boot({ sw: true }); // no controller yet: first install, not an update
+    await sleep(80);
+    if (!first.state.sw.registerCalls) { first.window.dispatchEvent(new first.window.Event('load')); await sleep(0); }
+    first.state.sw.fire('controllerchange');
+    assert.equal(first.session('espee_updated'), null, 'no reload loop and no "updated" notice on first install');
+
+    const before = first.state.sw.updateCalls;
+    first.document.dispatchEvent(new first.window.Event('visibilitychange'));
+    assert.ok(first.state.sw.updateCalls > before, 'returning to the app checks for a new version');
+  });
+
+  test('a page claimed by the first install still reloads and shows the notice when a later update takes over', async () => {
+    const app = boot({ sw: true }); // page loaded before any worker existed
+    await sleep(80);
+    if (!app.state.sw.registerCalls) { app.window.dispatchEvent(new app.window.Event('load')); await sleep(0); }
+
+    app.state.sw.fire('controllerchange'); // the first worker claims this fresh page
+    assert.equal(app.session('espee_updated'), null, 'the initial claim is not treated as an update');
+    assert.equal(app.state.jsErrors.filter(e => /navigation/i.test(e.message || '')).length, 0, 'no reload on the initial claim');
+
+    app.state.sw.fire('controllerchange'); // a new version takes over later in the same session
+    assert.equal(app.session('espee_updated'), '1');
+    assert.equal(app.state.jsErrors.filter(e => /navigation/i.test(e.message || '')).length, 1, 'reloads once to the new version');
+    app.state.sw.fire('controllerchange'); // no reload loop
+    assert.equal(app.state.jsErrors.filter(e => /navigation/i.test(e.message || '')).length, 1);
+  });
+});
+
+describe('connectivity notice markup and toast styles', () => {
   test('connectivity notice markup and toast styles are present', () => {
     assert.match(html, /<div class="netbar" id="netBar" hidden role="status">/);
     assert.match(html, /<div class="installbar" id="installBar" hidden>/);

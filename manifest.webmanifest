@@ -3,9 +3,17 @@
   "short_name": "EspeeUnit",
   "description": "Independent Espees and Nigerian Naira calculator",
   "lang": "en",
+  "id": "https://linxx5.github.io/EspeeUnit/",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
+  "related_applications": [
+    {
+      "platform": "webapp",
+      "url": "manifest.webmanifest",
+      "id": "https://linxx5.github.io/EspeeUnit/"
+    }
+  ],
   "background_color": "#f3f6fb",
   "theme_color": "#102a56",
   "icons": [

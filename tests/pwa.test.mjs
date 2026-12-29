@@ -66,6 +66,31 @@ describe('PWA assets', () => {
     assert.match(html, /hadController=!!sw\.controller/, 'no reload loop on first ever install');
   });
 
+  test('an updated app tells the user once and re-checks for updates when brought back to the foreground', () => {
+    assert.match(html, /EspeeUnit updated to the latest version/);
+    assert.match(html, /sessionStorage\.setItem\(UPDATED_KEY,'1'\)/);
+    assert.match(html, /visibilitychange/);
+    assert.match(html, /document\.visibilityState==='visible'\)check\(\)/);
+  });
+
+  test('manifest lets the browser detect the installed app (self-referencing webapp related application)', () => {
+    assert.equal(manifest.id, 'https://linxx5.github.io/EspeeUnit/', 'stable explicit app id (same as the computed start_url id it replaces)');
+    assert.equal(manifest.prefer_related_applications, undefined, 'the PWA itself stays the preferred install target');
+    assert.ok(Array.isArray(manifest.related_applications) && manifest.related_applications.length === 1);
+    const [rel] = manifest.related_applications;
+    assert.equal(rel.platform, 'webapp');
+    assert.equal(rel.url, 'manifest.webmanifest', 'relative manifest path resolves on whatever host serves the app');
+    assert.equal(rel.id, manifest.id, 'related id matches the manifest id so Chrome can verify the install');
+  });
+
+  test('installed users are never prompted to install again', () => {
+    assert.match(html, /function isInstalled\(\)\{return storeGet\(KEYS\.installed\)==='1'\|\|isStandalone\(\);\}/);
+    assert.match(html, /beforeinstallprompt',e=>\{e\.preventDefault\(\);if\(isInstalled\(\)\)return;/);
+    assert.match(html, /'appinstalled',\(\)=>\{storeSet\(KEYS\.installed,'1'\)/);
+    assert.match(html, /getInstalledRelatedApps/);
+    assert.match(html, /\$\('installBar'\)\.hidden=off\|\|!deferredInstall\|\|isInstalled\(\)\|\|storeGet\(KEYS\.dismissed\)==='1'/);
+  });
+
   test('every file pre-cached by the service worker exists (addAll fails on a single 404)', () => {
     assert.ok(filesInSW.length >= 9);
     for (const file of filesInSW) {
