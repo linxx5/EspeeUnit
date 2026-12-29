@@ -20,8 +20,8 @@ const espeeFmt = n => fmt(n, 6);
 const espee = (naira, rate = 2050) => espeeFmt(naira / rate);
 
 function boot(options = {}) {
-  const { dark = false, storage = {}, clipboard = true, confirmResult = true } = options;
-  const state = { alerts: [], opened: [], copied: [], downloads: [], canvasText: [], confirmMessages: [], jsErrors: [] };
+  const { dark = false, storage = {}, clipboard = true, confirmResult = true, online = true, share = false } = options;
+  const state = { alerts: [], opened: [], copied: [], downloads: [], canvasText: [], confirmMessages: [], jsErrors: [], shared: [], prompts: [] };
   const virtualConsole = new VirtualConsole();
   virtualConsole.on('jsdomError', err => {
     if (!/Could not parse CSS/i.test(err.message)) state.jsErrors.push(err);
@@ -53,6 +53,15 @@ function boot(options = {}) {
         configurable: true,
         value: clipboard ? { writeText: async t => { state.copied.push(t); } } : undefined,
       });
+      let onlineState = online;
+      Object.defineProperty(window.navigator, 'onLine', { configurable: true, get: () => onlineState });
+      window.__setOnline = v => { onlineState = v; window.dispatchEvent(new window.Event(v ? 'online' : 'offline')); };
+      if (share) {
+        Object.defineProperty(window.navigator, 'share', {
+          configurable: true,
+          value: async data => { state.shared.push(data); },
+        });
+      }
       window.open = url => { state.opened.push(url); return null; };
       window.alert = m => { state.alerts.push(String(m)); };
       window.confirm = m => { state.confirmMessages.push(String(m)); return confirmResult; };
@@ -78,6 +87,7 @@ function boot(options = {}) {
       el.dispatchEvent(new window.Event('input', { bubbles: true }));
     },
     click(id) { $(id).click(); },
+    setOnline(v) { window.__setOnline(v); },
     storage: key => window.localStorage.getItem(key),
     historyItems: () => [...document.querySelectorAll('#historyList .historyitem')],
     storedHistory: () => JSON.parse(window.localStorage.getItem('espee_history') || 'null'),
@@ -203,7 +213,23 @@ describe('quick Naira presets', () => {
     assert.match(html, /\.presets\{display:grid;grid-template-columns:repeat\(4,minmax\(0,1fr\)\);gap:8px/);
     assert.match(html, /\.preset\[aria-pressed="true"\]\{border-color:var\(--blue\);background:var\(--soft\);color:var\(--blue\)/);
     assert.match(html, /@media\(max-width:360px\)\{\.presets\{gap:6px\}\.preset\{font-size:11px/);
-    assert.match(html, /<div class="presets" role="group" aria-label="Quick Naira amounts">/);
+    assert.match(html, /<div class="presetshead"><span id="presetsLabel">Quick Naira amounts<\/span><small>Tap an amount to get Espees<\/small><\/div>/);
+    assert.match(html, /<div class="presets" role="group" aria-labelledby="presetsLabel">/);
+  });
+
+  test('presets are labelled and key controls meet the 44px touch-target guidance', () => {
+    const app = boot();
+    assert.equal(app.document.getElementById('presetsLabel').textContent, 'Quick Naira amounts');
+    assert.equal(app.document.querySelector('.presets').getAttribute('role'), 'group');
+    assert.equal(app.$('espeeInput').getAttribute('enterkeyhint'), 'next');
+    assert.equal(app.$('nairaInput').getAttribute('enterkeyhint'), 'done');
+    assert.equal(app.$('shareBtn').textContent, 'Share result');
+    assert.match(html, /\.iconbtn\{width:44px;height:44px/);
+    assert.match(html, /\.swap\{[^}]*width:44px;height:44px/);
+    assert.match(html, /\.preset\{[^}]*min-height:44px/);
+    assert.match(html, /\.primary\{[^}]*min-height:44px/);
+    assert.match(html, /\.secondary\{[^}]*min-height:44px/);
+    assert.match(html, /\.status\{display:flex;width:fit-content/);
   });
 });
 
@@ -230,9 +256,13 @@ describe('settings and exchange rate', () => {
     assert.ok(!app.$('settingsDialog').hasAttribute('open'));
     assert.equal(app.storage('espee_rate'), '3000');
     assert.equal(app.$('ratePill').textContent, 'Custom rate');
-    assert.equal(app.$('rateStatus').textContent, 'Custom rate set by user');
+    assert.equal(app.$('rateStatus').textContent, 'Custom rate · set just now');
     assert.equal(app.$('rateDisplay').textContent, '₦3,000.00');
     assert.equal(app.$('nairaInput').value, '3,000.00');
+    assert.equal(app.$('rateResetRow').hidden, false, 'custom rate shows the reset link');
+    assert.equal(app.$('rateUpdated').textContent, 'Instead of default ₦2,050.00');
+    assert.ok(Number(app.storage('espee_rate_at')) > 0, 'custom rate timestamp is saved');
+    assert.equal(app.$('toastMsg').textContent, 'Rate updated to ₦3,000.00');
 
     app.type('espeeInput', '2');
     assert.equal(app.$('nairaInput').value, '6,000.00');
@@ -244,6 +274,45 @@ describe('settings and exchange rate', () => {
     app.click('saveSettings');
     assert.equal(app.$('ratePill').textContent, 'Reference rate');
     assert.equal(app.$('rateStatus').textContent, 'Default reference rate');
+    assert.equal(app.$('rateResetRow').hidden, true);
+    assert.equal(app.storage('espee_rate_at'), null);
+  });
+
+  test('the rate card offers Change rate and Reset to default shortcuts', () => {
+    const app = boot();
+    app.click('rateEditBtn');
+    assert.ok(app.$('settingsDialog').hasAttribute('open'), 'Change rate opens settings');
+    assert.equal(app.$('rateInput').value, '2050');
+    app.$('rateInput').value = '2500';
+    app.click('saveSettings');
+
+    app.click('rateResetBtn');
+    assert.equal(app.$('rateDisplay').textContent, '₦2,050.00');
+    assert.equal(app.$('ratePill').textContent, 'Reference rate');
+    assert.equal(app.$('rateStatus').textContent, 'Default reference rate');
+    assert.equal(app.$('rateResetRow').hidden, true);
+    assert.equal(app.storage('espee_rate'), null);
+    assert.equal(app.storage('espee_rate_at'), null);
+    assert.equal(app.$('toastMsg').textContent, 'Rate reset to default (₦2,050.00)');
+  });
+
+  test('Reset to default in Settings fills the rate field without closing the dialog', () => {
+    const app = boot({ storage: { espee_rate: '3000' } });
+    app.click('settingsBtn');
+    assert.equal(app.$('rateInput').value, '3000');
+    app.click('resetRateSettings');
+    assert.equal(app.$('rateInput').value, '2050');
+    assert.ok(app.$('settingsDialog').hasAttribute('open'));
+    app.click('saveSettings');
+    assert.equal(app.$('ratePill').textContent, 'Reference rate');
+    assert.equal(app.storage('espee_rate'), null);
+  });
+
+  test('a custom rate saved before this update still reads sensibly', () => {
+    const app = boot({ storage: { espee_rate: '3000' } });
+    assert.equal(app.$('rateStatus').textContent, 'Custom rate set by user');
+    assert.equal(app.$('rateResetRow').hidden, false);
+    assert.equal(app.$('rateUpdated').textContent, 'Instead of default ₦2,050.00');
   });
 
   test('a saved custom rate is restored on the next visit', () => {
@@ -364,25 +433,54 @@ describe('history', () => {
     assert.ok(app.historyItems()[19].textContent.includes('₦600.00'));
   });
 
-  test('clear history empties the list and storage after confirmation', async () => {
+  test('clear history empties the list at once (no confirm popup) and offers Undo', async () => {
     const app = boot();
     app.type('nairaInput', '500');
     app.click('copyBtn');
+    await sleep(0); // let the async copy confirmation settle first
     assert.equal(app.historyItems().length, 1);
     app.click('clearHistory');
-    assert.equal(app.state.confirmMessages.length, 1);
+    assert.equal(app.state.confirmMessages.length, 0, 'no blocking confirm dialog');
     assert.equal(app.historyItems().length, 0);
     assert.deepEqual(app.storedHistory(), []);
     assert.ok(app.$('historyList').querySelector('.empty'));
+    assert.equal(app.$('toastMsg').textContent, 'History cleared');
+    assert.equal(app.$('toastAction').textContent, 'Undo');
+    assert.equal(app.$('toastAction').hidden, false);
+    assert.equal(app.$('toast').classList.contains('show'), true);
+
+    app.click('toastAction');
+    assert.equal(app.historyItems().length, 1, 'Undo restores the cleared list');
+    assert.equal(app.storedHistory().length, 1);
+    assert.equal(app.$('toastMsg').textContent, 'History restored');
   });
 
-  test('declining the confirmation keeps the history', () => {
-    const app = boot({ confirmResult: false });
-    app.type('nairaInput', '500');
-    app.click('copyBtn');
-    app.click('clearHistory');
+  test('tapping a history entry loads it back into the calculator; × removes one entry with Undo', () => {
+    const now = new Date().toISOString();
+    const seeded = JSON.stringify([
+      { e: 10, n: 20500, rate: 2050, source: 'espee', at: now },
+      { e: 50000 / 2050, n: 50000, rate: 2050, source: 'naira', at: now },
+    ]);
+    const app = boot({ storage: { espee_history: seeded } });
+    assert.equal(app.historyItems().length, 2);
+    assert.equal(app.document.querySelectorAll('.historymain').length, 2, 'each entry is a button');
+
+    app.document.querySelectorAll('.historymain')[1].click();
+    assert.equal(app.$('nairaInput').value, '50000');
+    assert.equal(app.$('espeeInput').value, espee(50000));
+    assert.equal(app.$('conversionResult').textContent, `${espee(50000)} Espees`);
+    assert.deepEqual([...app.document.querySelectorAll('.preset[aria-pressed="true"]')].map(b => b.dataset.naira), ['50000']);
+    assert.equal(app.$('toastMsg').textContent, 'Calculation loaded');
+
+    app.document.querySelectorAll('.historydel')[0].click();
     assert.equal(app.historyItems().length, 1);
     assert.equal(app.storedHistory().length, 1);
+    assert.equal(app.$('toastMsg').textContent, 'Calculation removed');
+    assert.equal(app.$('toastAction').textContent, 'Undo');
+
+    app.click('toastAction');
+    assert.equal(app.historyItems().length, 2, 'Undo restores the removed entry');
+    assert.equal(app.storedHistory().length, 2);
   });
 
   test('clearing history cancels a pending debounced save', async () => {
@@ -391,7 +489,24 @@ describe('history', () => {
     app.click('clearHistory');
     await sleep(SAVE_SETTLE);
     assert.equal(app.historyItems().length, 0);
-    assert.equal(app.storage('espee_history'), '[]');
+    assert.equal(app.storage('espee_history'), null, 'the cancelled save never runs');
+  });
+
+  test('clearing a non-empty history cancels a pending save and Undo does not resurrect it', async () => {
+    const app = boot();
+    app.type('nairaInput', '500');
+    app.click('copyBtn');
+    await sleep(0); // let the async copy confirmation settle first
+    app.type('nairaInput', '777'); // pending debounced save
+    app.click('clearHistory');
+    await sleep(SAVE_SETTLE);
+    assert.equal(app.historyItems().length, 0);
+    assert.deepEqual(app.storedHistory(), []);
+    app.click('toastAction');
+    await sleep(SAVE_SETTLE);
+    assert.equal(app.historyItems().length, 1);
+    assert.equal(app.storedHistory().length, 1);
+    assert.equal(app.storedHistory()[0].n, 500);
   });
 
   test('history is restored on the next visit', () => {
@@ -490,7 +605,10 @@ describe('copy, share and PNG receipt', () => {
     assert.ok(text.includes('0.243902 Espees = ₦500.00'));
     assert.ok(text.includes('Rate: 1 Espees = ₦2,050.00'));
     assert.ok(text.includes('informational only'));
-    assert.equal(app.$('copyBtn').textContent, 'Copied!');
+    assert.equal(app.$('copyBtn').textContent, 'Copy result', 'button label stays stable');
+    assert.equal(app.$('toastMsg').textContent, 'Result copied to clipboard');
+    assert.equal(app.$('toast').classList.contains('show'), true);
+    assert.equal(app.$('toastAction').hidden, true, 'no action button on a plain confirmation');
   });
 
   test('copy falls back to an alert when clipboard access is unavailable', async () => {
@@ -504,7 +622,7 @@ describe('copy, share and PNG receipt', () => {
     assert.equal(app.$('copyBtn').textContent, 'Copy result');
   });
 
-  test('WhatsApp share opens wa.me with the encoded summary', () => {
+  test('WhatsApp share opens wa.me with the encoded summary when no native share sheet exists', () => {
     const app = boot();
     app.type('nairaInput', '500');
     app.click('shareBtn');
@@ -513,6 +631,17 @@ describe('copy, share and PNG receipt', () => {
     const text = decodeURIComponent(app.state.opened[0].split('text=')[1]);
     assert.ok(text.includes('0.243902 Espees = ₦500.00'));
     assert.ok(text.includes('rate not verified'));
+  });
+
+  test('share prefers the native share sheet when the browser provides one', async () => {
+    const app = boot({ share: true });
+    app.type('nairaInput', '500');
+    app.click('shareBtn');
+    await sleep(0);
+    assert.equal(app.state.shared.length, 1);
+    assert.equal(app.state.opened.length, 0, 'no WhatsApp popup when the native sheet handles it');
+    assert.ok(app.state.shared[0].text.includes('0.243902 Espees = ₦500.00'));
+    assert.ok(app.state.shared[0].text.includes('rate not verified'));
   });
 
   test('PNG receipt downloads with branding, amounts, rate and disclaimer', () => {
@@ -527,6 +656,107 @@ describe('copy, share and PNG receipt', () => {
       assert.ok(drawn.includes(expected), `receipt should draw "${expected}"`);
     }
     assert.ok(drawn.some(t => t.includes('Independent calculator. Rate not independently verified. Not proof of payment.')), 'receipt disclaimer is drawn');
+    assert.equal(app.$('toastMsg').textContent, 'Receipt saved as PNG');
+  });
+});
+
+describe('remembering the last calculation', () => {
+  test('the last Naira-side calculation is restored on the next visit', () => {
+    const first = boot();
+    first.type('nairaInput', '5000');
+    const stored = JSON.parse(first.storage('espee_last'));
+    assert.equal(stored.source, 'naira');
+    assert.equal(stored.n, 5000);
+
+    const second = boot({ storage: { espee_last: first.storage('espee_last') } });
+    assert.equal(second.$('nairaInput').value, '5000');
+    assert.equal(second.$('espeeInput').value, espee(5000));
+    assert.equal(second.$('conversionResult').textContent, `${espee(5000)} Espees`);
+    assert.deepEqual([...second.document.querySelectorAll('.preset[aria-pressed="true"]')].map(b => b.dataset.naira), ['5000']);
+  });
+
+  test('the last Espees-side calculation and direction are restored', () => {
+    const first = boot();
+    first.type('espeeInput', '12');
+    const second = boot({ storage: { espee_last: first.storage('espee_last') } });
+    assert.equal(second.$('espeeInput').value, '12');
+    assert.equal(second.$('nairaInput').value, '24,600.00');
+    assert.equal(second.$('conversionResult').textContent, '₦24,600.00');
+
+    // Direction is remembered too: typing into the Naira field continues in Naira→Espees mode.
+    second.type('nairaInput', '4100');
+    assert.equal(second.$('conversionResult').textContent, '2.000000 Espees');
+  });
+
+  test('missing, zero or tampered last-calculation data falls back to the default 1 Espees', () => {
+    for (const bad of ['not json', '{}', '{"source":"naira","e":0,"n":0}', '{"source":"other","e":1,"n":2050}', '{"source":"espee","e":-2,"n":-4100}']) {
+      const app = boot({ storage: { espee_last: bad } });
+      assert.equal(app.$('espeeInput').value, '1', `stored "${bad}" should be ignored`);
+      assert.equal(app.$('conversionResult').textContent, '₦2,050.00');
+    }
+  });
+});
+
+describe('connectivity notice and install banner', () => {
+  test('offline notice is hidden while online and clears automatically when back online', () => {
+    const app = boot();
+    assert.equal(app.$('netBar').hidden, true, 'no offline notice while online');
+    assert.equal(app.$('installBar').hidden, true, 'install banner stays hidden until the browser offers install');
+
+    app.setOnline(false);
+    assert.equal(app.$('netBar').hidden, false);
+    assert.equal(app.$('toastMsg').textContent, "You're offline — the calculator still works");
+
+    app.setOnline(true);
+    assert.equal(app.$('netBar').hidden, true, 'offline notice goes away as soon as the browser is online');
+    assert.equal(app.$('toastMsg').textContent, 'Back online');
+  });
+
+  test('a browser that starts offline shows the notice immediately', () => {
+    const app = boot({ online: false });
+    assert.equal(app.$('netBar').hidden, false);
+    app.setOnline(true);
+    assert.equal(app.$('netBar').hidden, true);
+  });
+
+  test('install banner appears when installable, yields to the offline notice, returns online and can be dismissed', async () => {
+    const app = boot();
+    const promptEvent = () => {
+      const ev = new app.window.Event('beforeinstallprompt', { cancelable: true });
+      ev.prompt = () => app.state.prompts.push('prompt');
+      ev.userChoice = Promise.resolve({ outcome: 'accepted' });
+      return ev;
+    };
+    app.window.dispatchEvent(promptEvent());
+    assert.equal(app.$('installBar').hidden, false);
+
+    app.setOnline(false);
+    assert.equal(app.$('installBar').hidden, true, 'install banner yields to the offline notice');
+    app.setOnline(true);
+    assert.equal(app.$('installBar').hidden, false, 'install banner is back when online');
+
+    app.click('installBtn');
+    assert.deepEqual(app.state.prompts, ['prompt']);
+    await sleep(0);
+    assert.equal(app.$('installBar').hidden, true);
+
+    const second = boot();
+    second.window.dispatchEvent(promptEvent());
+    assert.equal(second.$('installBar').hidden, false);
+    second.click('installDismiss');
+    assert.equal(second.$('installBar').hidden, true);
+    assert.equal(second.storage('espee_install_dismissed'), '1');
+    second.window.dispatchEvent(new second.window.Event('beforeinstallprompt', { cancelable: true }));
+    assert.equal(second.$('installBar').hidden, true, 'a dismissed banner stays dismissed');
+  });
+
+  test('connectivity notice markup and toast styles are present', () => {
+    assert.match(html, /<div class="netbar" id="netBar" hidden role="status">/);
+    assert.match(html, /<div class="installbar" id="installBar" hidden>/);
+    assert.match(html, /<div class="toast" id="toast" role="status" aria-live="polite">/);
+    assert.match(html, /\.toast\{position:fixed;[^}]*bottom:24px/);
+    assert.match(html, /window\.addEventListener\('online',\(\)=>\{updateConnectivity\(\);showToast\('Back online'\);\}\)/);
+    assert.match(html, /\$\('netBar'\)\.hidden=!off/);
   });
 });
 
