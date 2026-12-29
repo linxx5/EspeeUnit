@@ -570,6 +570,18 @@ describe('accessibility and disclosures', () => {
     assert.match(html, /\.field:focus-within\{[^}]*box-shadow/);
   });
 
+  test('footer shows the 2026 copyright mark and notice', () => {
+    const app = boot();
+    const footer = app.document.querySelector('footer');
+    const mark = footer.querySelector('.copyright .copy-mark');
+    assert.ok(mark, 'copyright mark badge exists');
+    assert.equal(mark.textContent, '©');
+    assert.equal(footer.querySelector('.copyright').textContent.replace(/\s+/g, ' ').trim(), '© 2026 EspeeUnit. All rights reserved.');
+    assert.match(footer.querySelector('.copyright').textContent, /^©\s+2026 EspeeUnit\. All rights reserved\.$/);
+    assert.match(html, /\.copy-mark\{[^}]*border-radius:50%/);
+    assert.equal(footer.querySelector('p').textContent.includes('independent calculation tool'), true, 'disclaimer paragraph is preserved');
+  });
+
   test('independence and non-verification disclaimers are present', () => {
     const app = boot();
     const page = app.document.body.textContent;
