@@ -59,6 +59,13 @@ describe('PWA assets', () => {
     assert.ok(existsSync(path.join(root, 'apple-touch-icon.png')));
   });
 
+  test('page forces an update check and reloads once when a new worker takes over', () => {
+    assert.match(html, /addEventListener\('controllerchange'/);
+    assert.match(html, /location\.reload\(\)/);
+    assert.match(html, /reg\.update\(\)/);
+    assert.match(html, /hadController=!!sw\.controller/, 'no reload loop on first ever install');
+  });
+
   test('every file pre-cached by the service worker exists (addAll fails on a single 404)', () => {
     assert.ok(filesInSW.length >= 9);
     for (const file of filesInSW) {
@@ -84,7 +91,19 @@ function createSW() {
   const cachesStore = new Map(); // cacheName -> Map(url -> response)
   const flags = { skipWaiting: false, claimed: false };
   const fetchCalls = [];
+  const precacheInits = []; // cache mode used when pre-caching files at install
+  const fetchInits = []; // init options passed to fetch()
   const net = { version: 'v1', offline: false, overrides: {} };
+
+  // Minimal stand-in for the Request constructor (resolves relative URLs like a SW does).
+  class FakeRequest {
+    constructor(input, init = {}) {
+      this.url = new URL(typeof input === 'string' ? input : input.url, BASE).href;
+      this.method = init.method || 'GET';
+      this.cache = init.cache || 'default';
+      this.mode = init.mode || 'cors';
+    }
+  }
 
   const network = async url => {
     const { pathname } = new URL(url);
@@ -101,7 +120,8 @@ function createSW() {
       return {
         async addAll(files) {
           for (const f of files) {
-            const url = new URL(f, BASE).href;
+            precacheInits.push(typeof f === 'string' ? 'default' : f.cache);
+            const url = new URL(typeof f === 'string' ? f : f.url, BASE).href;
             map.set(url, await network(url));
           }
         },
@@ -134,13 +154,13 @@ function createSW() {
     clients: { claim: () => { flags.claimed = true; return Promise.resolve(); } },
   };
   const context = vm.createContext({
-    URL, Response, self, caches,
-    fetch: req => network(new URL(typeof req === 'string' ? req : req.url, BASE).href),
+    URL, Response, Request: FakeRequest, self, caches,
+    fetch: (req, init) => { fetchInits.push(init || {}); return network(new URL(typeof req === 'string' ? req : req.url, BASE).href); },
   });
   vm.runInContext(swSource, context, { filename: 'sw.js' });
 
   return {
-    handlers, cachesStore, flags, fetchCalls, net,
+    handlers, cachesStore, flags, fetchCalls, fetchInits, precacheInits, net,
     cached: url => cachesStore.get(cacheName)?.get(new URL(url, BASE).href),
     async lifecycle(type) {
       const waits = [];
@@ -176,6 +196,8 @@ describe('service worker lifecycle', () => {
       const url = new URL(f, BASE).href;
       assert.ok(cache.has(url), `pre-cached ${f}`);
     }
+    assert.equal(sw.precacheInits.length, filesInSW.length);
+    assert.ok(sw.precacheInits.every(mode => mode === 'reload'), 'pre-cache bypasses the HTTP cache (cache:"reload")');
   });
 
   test('activate removes old caches and claims open clients', async () => {
@@ -190,32 +212,54 @@ describe('service worker lifecycle', () => {
 });
 
 describe('service worker fetch strategy', () => {
-  test('serves cached shell immediately, then refreshes it in the background (stale-while-revalidate)', async () => {
+  test('online navigation is network-first: the latest page is served and cached on first load', async () => {
     const sw = createSW();
     await sw.lifecycle('install');
 
     sw.net.version = 'v2';
     const first = await sw.fetch(req('./', { mode: 'navigate' }));
-    assert.equal(first.response.body, 'v1:/', 'first response comes from cache');
-    assert.equal(sw.cached('./').body, 'v2:/', 'cache refreshed in the background');
-
-    const second = await sw.fetch(req('./', { mode: 'navigate' }));
-    assert.equal(second.response.body, 'v2:/', 'next response serves the refreshed copy');
+    assert.equal(first.response.body, 'v2:/', 'fresh network page served immediately (not the stale cached copy)');
+    assert.equal(sw.cached('./').body, 'v2:/', 'cache updated with the fresh page');
+    assert.equal(sw.fetchInits.at(-1).cache, 'no-cache', 'navigation revalidates past the HTTP cache');
   });
 
-  test('caches uncached same-origin responses when online', async () => {
+  test('offline navigation falls back to the cached page', async () => {
+    const sw = createSW();
+    await sw.lifecycle('install');
+    sw.net.offline = true;
+    const res = await sw.fetch(req('./', { mode: 'navigate' }));
+    assert.equal(res.response.body, 'v1:/');
+  });
+
+  test('cached pages still match when the URL has a query string (offline navigation)', async () => {
+    const sw = createSW();
+    await sw.lifecycle('install');
+    sw.net.offline = true;
+    const index = await sw.fetch(req('/index.html?utm_source=share', { mode: 'navigate' }));
+    assert.equal(index.response.body, 'v1:/index.html');
+    const root = await sw.fetch(req('/?utm_source=share', { mode: 'navigate' }));
+    assert.equal(root.response.body, 'v1:/');
+  });
+
+  test('static assets are stale-while-revalidate: instant from cache, refreshed in the background', async () => {
+    const sw = createSW();
+    await sw.lifecycle('install');
+
+    sw.net.version = 'v2';
+    const first = await sw.fetch(req('/icon.svg'));
+    assert.equal(first.response.body, 'v1:/icon.svg', 'cached copy served immediately');
+    assert.equal(sw.cached('/icon.svg').body, 'v2:/icon.svg', 'cache refreshed in the background');
+
+    const second = await sw.fetch(req('/icon.svg'));
+    assert.equal(second.response.body, 'v2:/icon.svg', 'next request serves the refreshed copy');
+  });
+
+  test('caches uncached same-origin static responses when online', async () => {
     const sw = createSW();
     await sw.lifecycle('install');
     const res = await sw.fetch(req('/extra.txt'));
     assert.equal(res.response.body, 'v1:/extra.txt');
     assert.equal(sw.cached('/extra.txt').body, 'v1:/extra.txt');
-  });
-
-  test('cached pages still match when the URL has a query string', async () => {
-    const sw = createSW();
-    await sw.lifecycle('install');
-    const res = await sw.fetch(req('/index.html?utm_source=share'));
-    assert.equal(res.response.body, 'v1:/index.html');
   });
 
   test('deep-link navigation works offline by falling back to the cached app shell', async () => {
