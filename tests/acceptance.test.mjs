@@ -185,7 +185,9 @@ describe('swap button swaps the currency card positions', () => {
     assert.equal(roleOf(app, 'espeeInput'), 'YOU SEND');
     assert.equal(roleOf(app, 'nairaInput'), 'YOU RECEIVE');
     assert.match(html, /<div class="field"><label for="espeeInput"><span class="role">YOU SEND<\/span><span class="currency">ESPEES<\/span><\/label>/);
-    assert.match(html, /<div class="swaprow"><button class="swap" id="swapBtn" aria-label="Swap currencies" title="Swap currencies">↕<\/button><\/div>/);
+    assert.match(html, /<div class="swaprow"><button class="swap" id="swapBtn" aria-label="Swap currencies" title="Swap currencies"><svg /);
+    assert.match(html, /id="swapBtn"[\s\S]*?<svg [^>]*aria-hidden="true">[\s\S]*?<\/svg><\/button><\/div>/, 'swap button uses the custom two-arrow SVG icon');
+    assert.doesNotMatch(html, /id="swapBtn"[^>]*>↕/, 'the old glyph is gone');
     assert.match(html, /<div class="field"><label for="nairaInput"><span class="role">YOU RECEIVE<\/span><span class="currency">NIGERIAN NAIRA \(NGN\)<\/span><\/label>/);
   });
 
@@ -266,6 +268,15 @@ describe('swap button swaps the currency card positions', () => {
     assert.equal(app.$('nairaInput').value, '10,250.00');
     assert.equal(app.$('conversionResult').textContent, '₦10,250.00');
     assert.deepEqual(layout(app), ['naira', 'swap', 'espee'], 'typing does not move the cards');
+  });
+
+  test('the swap button is a cobalt gradient circle that blends with the light and dark app palette', () => {
+    assert.match(html, /\.swap\{width:44px;height:44px;padding:0;border-radius:50%;border:1px solid rgba\(255,255,255,\.26\);background:linear-gradient\(145deg,#2f73e8 0%,#2259c7 50%,#102c68 100%\);color:#fff;display:inline-flex;align-items:center;justify-content:center;box-shadow:0 0 0 5px var\(--panel\)/);
+    assert.match(html, /\[data-theme="dark"\] \.swap\{[^}]*background:linear-gradient\(145deg,#79a5ff 0%,#4d7fe8 50%,#244a9e 100%\)[^}]*box-shadow:0 0 0 5px var\(--panel\)/);
+    assert.match(html, /\.swap:hover\{[^}]*transform:translateY\(-1px\)/);
+    assert.match(html, /\.swap:active\{transform:scale\(\.95\)\}/);
+    assert.match(html, /\.swap:focus-visible\{outline:2px solid var\(--blue\);outline-offset:3px\}/);
+    assert.match(html, /\.swap svg\{display:block;flex:none\}/);
   });
 
   test('the swap animation is subtle, respects reduced motion and leaves the layout untouched', () => {
