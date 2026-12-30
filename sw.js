@@ -1,6 +1,6 @@
 // Bump CACHE (e.g. espeeunit-v5 -> espeeunit-v6) with every deployment so
 // returning visitors pick up the new app shell.
-const CACHE='espeeunit-v8';
+const CACHE='espeeunit-v9';
 const FILES=['./','./index.html','./manifest.webmanifest','./icon.svg','./icon-maskable.svg','./icon-192.png','./icon-512.png','./icon-maskable-512.png','./apple-touch-icon.png'];
 
 self.addEventListener('install',e=>{

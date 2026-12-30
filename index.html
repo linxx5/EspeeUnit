@@ -26,6 +26,13 @@ header{display:flex;align-items:center;justify-content:space-between;gap:16px;ma
 .layout{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(260px,.8fr);gap:18px;align-items:start}.panel{background:var(--panel);border:1px solid var(--line);border-radius:22px;box-shadow:var(--shadow)}.calculator{padding:24px}.panelhead{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:20px}.panelhead h2{font-size:17px;margin:0}.ratepill{font-size:12px;color:var(--muted);background:var(--bg);padding:7px 10px;border-radius:30px}
 .field{border:1px solid var(--line);border-radius:17px;padding:14px 16px;margin:10px 0;background:var(--panel)}.field label{display:flex;justify-content:space-between;color:var(--muted);font-size:12px;font-weight:700;margin-bottom:8px}.field input{width:100%;border:0;outline:0;background:transparent;color:var(--ink);font-size:clamp(24px,4vw,34px);font-weight:750;letter-spacing:-1px;min-width:0}.field input::placeholder{color:var(--muted);opacity:.55}.field:focus-within{border-color:var(--blue);box-shadow:0 0 0 3px color-mix(in srgb,var(--blue) 14%,transparent)}
 .currency{font-size:12px;color:var(--muted);font-weight:650}.swaprow{display:flex;justify-content:center;margin:-3px 0}.swap{border:1px solid var(--line);background:var(--soft);color:var(--blue);width:44px;height:44px;border-radius:50%;font-size:18px}
+@keyframes swapUp{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
+@keyframes swapDown{from{opacity:0;transform:translateY(-14px)}to{opacity:1;transform:none}}
+@keyframes swapSpin{to{transform:rotate(180deg)}}
+.field.swapup{animation:swapUp .24s cubic-bezier(.2,.7,.3,1)}
+.field.swapdown{animation:swapDown .24s cubic-bezier(.2,.7,.3,1)}
+.swap.spin{animation:swapSpin .24s cubic-bezier(.2,.7,.3,1)}
+@media(prefers-reduced-motion:reduce){.field.swapup,.field.swapdown,.swap.spin{animation:none}}
 .presetshead{display:flex;justify-content:space-between;align-items:baseline;gap:10px;margin:16px 0 7px}.presetshead span{font-size:12px;font-weight:700;color:var(--ink)}.presetshead small{font-size:11px;color:var(--muted)}
 .presets{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:0 0 20px}.preset{font-size:12px;font-weight:600;padding:9px 6px;background:var(--bg);white-space:nowrap;text-align:center;font-variant-numeric:tabular-nums;min-height:44px;display:inline-flex;align-items:center;justify-content:center}.preset:hover,.secondary:hover{border-color:var(--blue);color:var(--blue)}.preset[aria-pressed="true"]{border-color:var(--blue);background:var(--soft);color:var(--blue);font-weight:750}
 .resultline{display:flex;justify-content:space-between;align-items:center;gap:12px;padding-top:15px;border-top:1px solid var(--line);color:var(--muted);font-size:13px}.resultline strong{color:var(--ink);font-size:14px}
@@ -58,9 +65,9 @@ button:focus-visible,summary:focus-visible,select:focus-visible,.settinginput:fo
 <section>
 <div class="panel calculator">
   <div class="panelhead"><h2>Currency calculator</h2><span class="ratepill" id="ratePill">Reference rate</span></div>
-  <div class="field"><label for="espeeInput"><span>YOU SEND</span><span class="currency">ESPEES</span></label><input id="espeeInput" inputmode="decimal" enterkeyhint="next" autocomplete="off" placeholder="0.000000" value="1"></div>
-  <div class="swaprow"><button class="swap" id="swapBtn" aria-label="Switch input direction" title="Switch input direction">↕</button></div>
-  <div class="field"><label for="nairaInput"><span>YOU RECEIVE</span><span class="currency">NIGERIAN NAIRA (NGN)</span></label><input id="nairaInput" inputmode="decimal" enterkeyhint="done" autocomplete="off" placeholder="0.00"></div>
+  <div class="field"><label for="espeeInput"><span class="role">YOU SEND</span><span class="currency">ESPEES</span></label><input id="espeeInput" inputmode="decimal" enterkeyhint="next" autocomplete="off" placeholder="0.000000" value="1"></div>
+  <div class="swaprow"><button class="swap" id="swapBtn" aria-label="Swap currencies" title="Swap currencies">↕</button></div>
+  <div class="field"><label for="nairaInput"><span class="role">YOU RECEIVE</span><span class="currency">NIGERIAN NAIRA (NGN)</span></label><input id="nairaInput" inputmode="decimal" enterkeyhint="done" autocomplete="off" placeholder="0.00"></div>
   <div class="presetshead"><span id="presetsLabel">Quick Naira amounts</span><small>Tap an amount to get Espees</small></div>
   <div class="presets" role="group" aria-labelledby="presetsLabel"><button class="preset" type="button" data-naira="500" aria-pressed="false">₦500</button><button class="preset" type="button" data-naira="1000" aria-pressed="false">₦1,000</button><button class="preset" type="button" data-naira="2000" aria-pressed="false">₦2,000</button><button class="preset" type="button" data-naira="5000" aria-pressed="false">₦5,000</button><button class="preset" type="button" data-naira="10000" aria-pressed="false">₦10,000</button><button class="preset" type="button" data-naira="20000" aria-pressed="false">₦20,000</button><button class="preset" type="button" data-naira="50000" aria-pressed="false">₦50,000</button><button class="preset" type="button" data-naira="100000" aria-pressed="false">₦100,000</button></div>
   <div class="resultline"><span id="formulaText">1 Espees × ₦2,050</span><strong id="conversionResult" aria-live="polite" aria-atomic="true">₦2,050.00</strong></div>
@@ -215,7 +222,29 @@ function flushSave(){if(saveTimer){clearTimeout(saveTimer);saveTimer=null;}saveC
 function current(){return last;}
 $('espeeInput').addEventListener('input',()=>{sanitizeAmount($('espeeInput'),6);calculate('espee');scheduleSave();});
 $('nairaInput').addEventListener('input',()=>{sanitizeAmount($('nairaInput'),2);calculate('naira');scheduleSave();});
-$('swapBtn').addEventListener('click',()=>{direction=direction==='espee'?'naira':'espee';calculate(direction);scheduleSave();});
+// The top card is always "YOU SEND" (the editable side) and the bottom card is
+// always "YOU RECEIVE". Swapping trades the two cards' places around the swap
+// button (Naira up/Espees down, or the reverse) and moves the input direction
+// to whichever currency is now on top. The DOM order changes with the visuals,
+// so keyboard and screen-reader order match what is on screen.
+const espeeField=$('espeeInput').closest('.field'), nairaField=$('nairaInput').closest('.field'), swapRow=document.querySelector('.swaprow');
+let topCurrency='espee';
+function setFieldOrder(top,animate){
+ const nairaTop=top==='naira', topEl=nairaTop?nairaField:espeeField, bottomEl=nairaTop?espeeField:nairaField;
+ if(animate){[topEl,bottomEl,$('swapBtn')].forEach(el=>el.classList.remove('swapup','swapdown','spin'));void swapRow.offsetWidth;}
+ swapRow.parentNode.insertBefore(topEl,swapRow);
+ swapRow.parentNode.insertBefore(bottomEl,swapRow.nextSibling);
+ espeeField.querySelector('.role').textContent=nairaTop?'YOU RECEIVE':'YOU SEND';
+ nairaField.querySelector('.role').textContent=nairaTop?'YOU SEND':'YOU RECEIVE';
+ if(animate){topEl.classList.add('swapup');bottomEl.classList.add('swapdown');$('swapBtn').classList.add('spin');}
+ topCurrency=top;
+}
+$('swapBtn').addEventListener('click',()=>{
+ direction=topCurrency==='espee'?'naira':'espee';
+ setFieldOrder(direction,true);
+ calculate(direction);
+ scheduleSave();
+});
 document.querySelectorAll('[data-naira]').forEach(b=>b.addEventListener('click',()=>{$('nairaInput').value=b.dataset.naira;calculate('naira');scheduleSave();}));
 $('copyBtn').addEventListener('click',async()=>{flushSave();let {e,n}=current();let s=`${espeeFmt(e)} Espees = ${money(n)}\nRate: 1 Espees = ${money(rate)}\nEspeeUnit independent calculator — informational only.`;try{await navigator.clipboard.writeText(s);showToast('Result copied to clipboard');}catch{alert(s);}});
 $('shareBtn').addEventListener('click',async()=>{flushSave();let {e,n}=current();const text=`${espeeFmt(e)} Espees = ${money(n)}\nRate: 1 Espees = ${money(rate)}\nCalculated with EspeeUnit (independent calculator; rate not verified).`;if(navigator.share){try{await navigator.share({title:'EspeeUnit conversion',text});}catch{}return;}window.open('https://wa.me/?text='+encodeURIComponent(text),'_blank','noopener');});
@@ -257,6 +286,7 @@ $('installDismiss').addEventListener('click',()=>{storeSet(KEYS.dismissed,'1');u
 
 applyTheme();updateRateUI();renderHistory();
 if(!restoreLast())calculate('espee');
+setFieldOrder(direction,false);
 updateConnectivity();
 // After a service-worker update the page reloads once; tell the user it's now on the latest version.
 let justUpdated=false;try{justUpdated=sessionStorage.getItem(UPDATED_KEY)==='1';if(justUpdated)sessionStorage.removeItem(UPDATED_KEY);}catch{}

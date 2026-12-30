@@ -124,6 +124,13 @@ function boot(options = {}) {
   };
 }
 
+// Currency cards around the swap button, in DOM (and therefore visual) order.
+const layout = app => [...app.document.querySelector('.calculator').children]
+  .filter(el => el.classList.contains('field') || el.classList.contains('swaprow'))
+  .map(el => el.classList.contains('swaprow') ? 'swap' : (el.querySelector('#espeeInput') ? 'espee' : 'naira'));
+const roleOf = (app, inputId) => app.$(inputId).closest('.field').querySelector('.role').textContent;
+const fieldOf = (app, inputId) => app.$(inputId).closest('.field');
+
 describe('default rate and formatting', () => {
   test('1 Espees displays ₦2,050.00 at the default reference rate', () => {
     const app = boot();
@@ -168,6 +175,117 @@ describe('default rate and formatting', () => {
     app.type('nairaInput', '4100');
     assert.equal(app.$('espeeInput').value, '2.000000');
     assert.equal(app.$('conversionResult').textContent, '2.000000 Espees');
+  });
+});
+
+describe('swap button swaps the currency card positions', () => {
+  test('Espees starts on top as YOU SEND, the swap button sits between the cards, Naira is at the bottom as YOU RECEIVE', () => {
+    const app = boot();
+    assert.deepEqual(layout(app), ['espee', 'swap', 'naira']);
+    assert.equal(roleOf(app, 'espeeInput'), 'YOU SEND');
+    assert.equal(roleOf(app, 'nairaInput'), 'YOU RECEIVE');
+    assert.match(html, /<div class="field"><label for="espeeInput"><span class="role">YOU SEND<\/span><span class="currency">ESPEES<\/span><\/label>/);
+    assert.match(html, /<div class="swaprow"><button class="swap" id="swapBtn" aria-label="Swap currencies" title="Swap currencies">↕<\/button><\/div>/);
+    assert.match(html, /<div class="field"><label for="nairaInput"><span class="role">YOU RECEIVE<\/span><span class="currency">NIGERIAN NAIRA \(NGN\)<\/span><\/label>/);
+  });
+
+  test('clicking swap moves Naira up to the top and Espees down to the bottom, and a second click puts them back', () => {
+    const app = boot();
+    app.click('swapBtn');
+    assert.deepEqual(layout(app), ['naira', 'swap', 'espee'], 'Naira takes the top position, Espees takes the bottom position');
+    assert.equal(roleOf(app, 'nairaInput'), 'YOU SEND', 'the card now on top is the send card');
+    assert.equal(roleOf(app, 'espeeInput'), 'YOU RECEIVE');
+    assert.equal(app.$('nairaInput').value, '2,050.00', 'values stay with their currency cards');
+    assert.equal(app.$('espeeInput').value, '1.000000');
+    assert.equal(app.$('conversionResult').textContent, '1.000000 Espees');
+
+    // The card now on top is the editable side.
+    app.type('nairaInput', '10000');
+    assert.equal(app.$('espeeInput').value, espee(10000));
+    assert.equal(app.$('conversionResult').textContent, `${espee(10000)} Espees`);
+
+    app.click('swapBtn');
+    assert.deepEqual(layout(app), ['espee', 'swap', 'naira'], 'Espees moves back to the top, Naira back to the bottom');
+    assert.equal(roleOf(app, 'espeeInput'), 'YOU SEND');
+    assert.equal(roleOf(app, 'nairaInput'), 'YOU RECEIVE');
+    assert.equal(app.$('espeeInput').value, espee(10000));
+    assert.equal(app.$('nairaInput').value, '10,000.00');
+    assert.equal(app.$('conversionResult').textContent, '₦10,000.00');
+
+    app.type('espeeInput', '3');
+    assert.equal(app.$('nairaInput').value, '6,150.00');
+    app.click('swapBtn');
+    assert.deepEqual(layout(app), ['naira', 'swap', 'espee'], 'and it keeps alternating on every click');
+  });
+
+  test('the rest of the calculator stays put when the cards swap (swap button between them, presets and buttons below)', () => {
+    const app = boot();
+    app.click('swapBtn');
+    const kids = [...app.document.querySelector('.calculator').children];
+    const idx = pred => kids.findIndex(pred);
+    const top = idx(el => el.classList.contains('field'));
+    const swap = idx(el => el.classList.contains('swaprow'));
+    const bottom = kids.findIndex((el, i) => i > swap && el.classList.contains('field'));
+    const presets = idx(el => el.classList.contains('presetshead'));
+    const buttons = idx(el => el.classList.contains('btnrow'));
+    assert.ok(top < swap && swap < bottom, 'cards sit on either side of the swap button');
+    assert.ok(bottom < presets && presets < buttons, 'presets, result line and buttons stay in place below the cards');
+    assert.equal(kids[top].querySelector('#nairaInput') !== null, true, 'Naira is the top card');
+    assert.equal(kids[bottom].querySelector('#espeeInput') !== null, true, 'Espees is the bottom card');
+    assert.equal(kids.filter(el => el.classList.contains('swaprow')).length, 1, 'still exactly one swap button');
+    assert.equal(app.document.querySelector('label[for="nairaInput"]').closest('.field'), fieldOf(app, 'nairaInput'), 'label stays attached to its input');
+    assert.equal(app.document.querySelector('label[for="espeeInput"]').closest('.field'), fieldOf(app, 'espeeInput'));
+  });
+
+  test('keyboard and screen-reader order follows the visual order after swapping', () => {
+    const app = boot();
+    app.click('swapBtn');
+    const inputs = [...app.document.querySelectorAll('.calculator .field input')];
+    assert.deepEqual(inputs.map(i => i.id), ['nairaInput', 'espeeInput'], 'the top card comes first in the DOM');
+    assert.deepEqual(inputs.map(i => i.closest('.field').querySelector('.role').textContent), ['YOU SEND', 'YOU RECEIVE']);
+    assert.ok(fieldOf(app, 'nairaInput').nextElementSibling.classList.contains('swaprow'), 'Naira card sits directly above the swap button');
+    assert.ok(fieldOf(app, 'espeeInput').previousElementSibling.classList.contains('swaprow'), 'Espees card sits directly below the swap button');
+    assert.equal(app.$('swapBtn').getAttribute('aria-label'), 'Swap currencies', 'the button describes its new action');
+  });
+
+  test('presets still fill Naira and compute Espees in either order', () => {
+    const app = boot();
+    app.click('swapBtn'); // Naira on top
+    app.document.querySelector('[data-naira="50000"]').click();
+    assert.equal(app.$('nairaInput').value, '50000');
+    assert.equal(app.$('espeeInput').value, espee(50000));
+    assert.equal(app.$('conversionResult').textContent, `${espee(50000)} Espees`);
+    assert.deepEqual(layout(app), ['naira', 'swap', 'espee'], 'picking a preset does not undo the chosen order');
+    assert.deepEqual([...app.document.querySelectorAll('.preset[aria-pressed="true"]')].map(b => b.dataset.naira), ['50000']);
+  });
+
+  test('typing in the bottom card still works whichever currency is on top', () => {
+    const app = boot();
+    app.click('swapBtn'); // Naira top, Espees bottom
+    app.type('espeeInput', '5');
+    assert.equal(app.$('nairaInput').value, '10,250.00');
+    assert.equal(app.$('conversionResult').textContent, '₦10,250.00');
+    assert.deepEqual(layout(app), ['naira', 'swap', 'espee'], 'typing does not move the cards');
+  });
+
+  test('the swap animation is subtle, respects reduced motion and leaves the layout untouched', () => {
+    assert.match(html, /@keyframes swapUp\{from\{opacity:0;transform:translateY\(14px\)\}to\{opacity:1;transform:none\}\}/);
+    assert.match(html, /@keyframes swapDown\{from\{opacity:0;transform:translateY\(-14px\)\}to\{opacity:1;transform:none\}\}/);
+    assert.match(html, /\.field\.swapup\{animation:swapUp \.24s/);
+    assert.match(html, /\.field\.swapdown\{animation:swapDown \.24s/);
+    assert.match(html, /@media\(prefers-reduced-motion:reduce\)\{\.field\.swapup,\.field\.swapdown,\.swap\.spin\{animation:none\}\}/);
+    assert.match(html, /\.swap\.spin\{animation:swapSpin \.24s/);
+    assert.doesNotMatch(html, /@keyframes swapUp[^}]*translateX/, 'only vertical movement, so nothing can slide sideways on narrow phones');
+    const app = boot();
+    app.click('swapBtn');
+    assert.ok(fieldOf(app, 'nairaInput').classList.contains('swapup'));
+    assert.ok(fieldOf(app, 'espeeInput').classList.contains('swapdown'));
+    assert.ok(app.$('swapBtn').classList.contains('spin'));
+    app.click('swapBtn');
+    assert.ok(fieldOf(app, 'espeeInput').classList.contains('swapup'));
+    assert.ok(fieldOf(app, 'nairaInput').classList.contains('swapdown'));
+    assert.equal(fieldOf(app, 'espeeInput').classList.contains('swapdown'), false, 'old animation class is cleared when the card changes role');
+    assert.equal(fieldOf(app, 'nairaInput').classList.contains('swapup'), false);
   });
 });
 
@@ -703,6 +821,27 @@ describe('remembering the last calculation', () => {
     assert.equal(second.$('espeeInput').value, espee(5000));
     assert.equal(second.$('conversionResult').textContent, `${espee(5000)} Espees`);
     assert.deepEqual([...second.document.querySelectorAll('.preset[aria-pressed="true"]')].map(b => b.dataset.naira), ['5000']);
+    assert.deepEqual(layout(second), ['naira', 'swap', 'espee'], 'the restored send currency (Naira) is on top again');
+    assert.equal(roleOf(second, 'nairaInput'), 'YOU SEND');
+  });
+
+  test('a swapped order survives a reload because the last calculation remembers the direction', () => {
+    const first = boot();
+    first.click('swapBtn'); // Naira on top
+    first.type('nairaInput', '8000');
+    const second = boot({ storage: { espee_last: first.storage('espee_last') } });
+    assert.deepEqual(layout(second), ['naira', 'swap', 'espee']);
+    assert.equal(second.$('nairaInput').value, '8000');
+    assert.equal(second.$('espeeInput').value, espee(8000));
+    assert.equal(roleOf(second, 'nairaInput'), 'YOU SEND');
+    assert.equal(roleOf(second, 'espeeInput'), 'YOU RECEIVE');
+
+    second.click('swapBtn'); // back to Espees on top
+    const third = boot({ storage: { espee_last: second.storage('espee_last') } });
+    assert.deepEqual(layout(third), ['espee', 'swap', 'naira']);
+    assert.equal(roleOf(third, 'espeeInput'), 'YOU SEND');
+    assert.equal(third.$('espeeInput').value, espee(8000));
+    assert.equal(third.$('conversionResult').textContent, '₦8,000.00');
   });
 
   test('the last Espees-side calculation and direction are restored', () => {
